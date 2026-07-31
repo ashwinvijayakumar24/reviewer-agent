@@ -1,7 +1,7 @@
 # reviewer-agent
 
 An autonomous manuscript-critique agent, benchmarked head-to-head against a
-hand-built 18-node review DAG on identical human-authored labels.
+hand-built 18-node review DAG on identical labels.
 
 > **Status: under construction.** This README will carry the measured results,
 > including the ones where the agent loses. Until a number appears here with an
@@ -12,9 +12,27 @@ hand-built 18-node review DAG on identical human-authored labels.
 The comparison is the point. There is an existing non-agentic system — a
 LangGraph workflow where control flow is decided at graph-build time, no tool
 is ever chosen by a model, and there are zero function-calling sites — that
-reviews the same manuscripts against the same 61 atomized human ICLR reviews.
-That gives this repo something most portfolio agent projects do not have: a
-real domain, awkward real payloads, and a baseline on identical labels.
+reviews the same manuscripts against the same labels. That gives this repo
+something most portfolio agent projects do not have: a real domain, awkward
+real payloads, and a baseline on identical labels.
+
+### What the labels actually are
+
+Precision here matters more than the sentence it costs. The labels are ICLR
+2024 peer reviews posted publicly on OpenReview, **segmented into atomic units
+by GPT-5.2** (`atomize_reviews_v1`) and severity-weighted by a deterministic
+formula over the reviewer's own rating and confidence.
+
+So: the *wording* of every unit is a human reviewer's. The *segmentation* — where
+one criticism ends and the next begins — is a model's judgment, and a different
+segmentation would move every recall number computed against it. "Human-authored
+labels" would be an overclaim. "Human reviews, model-segmented" is the honest
+description, and it is what this repo uses throughout.
+
+The committed bundle covers **3 manuscripts, 28 sections, 212 review units
+(157 weakness / 55 question), 24 reference documents, 1,881 chunks** — see
+[`fixtures/PROVENANCE.md`](fixtures/PROVENANCE.md), which also names the one
+corpus PDF that arrived truncated and is therefore absent from the bundle.
 
 **The acceptance test for the whole project:** if it cannot be scored against
 that DAG on the same labels, it is a toy.
