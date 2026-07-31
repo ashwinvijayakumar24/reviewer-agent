@@ -39,8 +39,16 @@ The seam, in full:
 
 :class:`Trace` and friends at the bottom of this module are minimal concrete
 implementations of that seam. They exist so the tests here have something to
-build and so the seam has an executable definition; the real loop is expected
-to supply its own.
+build and so the seam has an executable definition.
+
+``harness.trace.RunTrace`` is richer than this and shaped differently: its tool
+calls are nested inside ``StepRecord`` rather than carrying their own step
+index, the observation field is called ``observation``, termination is an enum,
+and it carries no ``draft_id`` or ``findings`` at all -- the loop does not know
+which manuscript it was pointed at, and it does not parse its own output.
+:func:`from_run_trace` does the flattening and takes those two as arguments.
+The import lives inside that function, so this module still loads on a
+checkout where ``harness/trace.py`` is absent.
 
 Everything returns a :class:`~eval.report.Metric`. There is no function here
 that hands back a bare float.
@@ -60,8 +68,29 @@ from eval.report import Metric, cost_from_usages
 
 #: Guards the loop is expected to emit when they fire. Fixed rather than
 #: free-form so a typo in an emitter shows up as an unknown kind instead of
-#: silently zeroing a published bind rate.
-BIND_KINDS = ("loop_detected", "step_budget", "error_recovery", "compaction", "approval_gate")
+#: silently zeroing a published bind rate. Mirrors ``harness.trace.BindKind``.
+BIND_KINDS = (
+    "step_budget",
+    "loop_repeated_call",
+    "loop_no_result",
+    "loop_oscillation",
+    "error_recovery",
+    "non_retryable_tool",
+    "spend_guard",
+    "context_compaction",
+)
+
+#: The loop distinguishes three repetition patterns because they have different
+#: fixes. The published *trigger rate* deliberately does not: "loop detection
+#: fired at all" is the headline, and the breakdown stays in the trace.
+#: ``loop_detected`` is accepted too, for a trace that only records the coarse
+#: kind.
+LOOP_BIND_KINDS = (
+    "loop_detected",
+    "loop_repeated_call",
+    "loop_no_result",
+    "loop_oscillation",
+)
 
 #: Schema marker for a hand-labeled expected trajectory file.
 EXPECTED_TRAJECTORY_SCHEMA = "expected_trajectory_v1"
@@ -354,24 +383,27 @@ def error_recovery_rate(traces: Sequence[RunTrace]) -> Metric:
     return Metric(name="error_recovery_rate", value=value, n=failures)
 
 
-def _bind_rate(traces: Sequence[RunTrace], kind: str, name: str) -> Metric:
+def _bind_rate(traces: Sequence[RunTrace], kinds: Sequence[str], name: str) -> Metric:
     n = len(traces)
     if not n:
         return Metric(name=name, value=None, n=0)
+    wanted = set(kinds)
     fired = sum(
-        1 for trace in traces if any(event.kind == kind for event in trace.bind_events)
+        1
+        for trace in traces
+        if any(str(getattr(e.kind, "value", e.kind)) in wanted for e in trace.bind_events)
     )
     return Metric(name=name, value=fired / n, n=n)
 
 
 def loop_detection_trigger_rate(traces: Sequence[RunTrace]) -> Metric:
     """Fraction of runs in which loop detection fired. Zero is published."""
-    return _bind_rate(traces, "loop_detected", "loop_detection_trigger_rate")
+    return _bind_rate(traces, LOOP_BIND_KINDS, "loop_detection_trigger_rate")
 
 
 def step_budget_bind_rate(traces: Sequence[RunTrace]) -> Metric:
     """Fraction of runs that hit the step budget. Zero is published."""
-    return _bind_rate(traces, "step_budget", "step_budget_bind_rate")
+    return _bind_rate(traces, ("step_budget",), "step_budget_bind_rate")
 
 
 @dataclass(frozen=True)
@@ -507,3 +539,55 @@ class Trace:
     termination_reason: str = "stop"
     usages: Sequence[Usage] = ()
     findings: Sequence[str] = ()
+
+
+def from_run_trace(
+    run_trace: Any,
+    *,
+    draft_id: str,
+    findings: Sequence[str],
+) -> Trace:
+    """Flatten a ``harness.trace.RunTrace`` onto the seam these metrics read.
+
+    ``draft_id`` and ``findings`` are arguments rather than reads because the
+    loop genuinely does not have them: it is pointed at a domain, not at a
+    manuscript id, and it does not parse its own final text into findings.
+    Inventing either here would be the harness guessing at its own denominator,
+    which is exactly the move that makes a per-finding metric untrustworthy.
+
+    Step indices come from the enclosing ``StepRecord``, since a nested
+    ``ToolCallRecord`` does not carry one. The "referenced later" rule in
+    :func:`wasted_call_rate` therefore reads at step granularity: a result and
+    the text of the same step are not treated as later than each other.
+    """
+    calls: list[Call] = []
+    turns: list[Turn] = []
+    usages: list[Usage] = []
+    for step in run_trace.steps:
+        turns.append(Turn(step=step.index, text=step.text))
+        usages.append(step.usage)
+        for call in step.tool_calls:
+            calls.append(
+                Call(
+                    step=step.index,
+                    name=call.name,
+                    arguments=dict(call.arguments),
+                    ok=bool(call.ok),
+                    result_text=getattr(call, "observation", ""),
+                )
+            )
+    binds = tuple(
+        Bind(kind=str(getattr(e.kind, "value", e.kind)), step=e.step)
+        for e in run_trace.bind_events
+    )
+    termination = run_trace.termination
+    return Trace(
+        draft_id=draft_id,
+        calls=tuple(calls),
+        turns=tuple(turns),
+        bind_events=binds,
+        final_output=run_trace.final_text,
+        termination_reason=str(getattr(termination, "value", termination)),
+        usages=tuple(usages),
+        findings=tuple(findings),
+    )

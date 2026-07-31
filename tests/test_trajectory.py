@@ -229,3 +229,56 @@ def test_no_metric_escapes_as_a_bare_float():
     metrics = all_metrics(TRACES, EXPECTED)
     assert metrics and all(isinstance(m, Metric) for m in metrics)
     assert all(isinstance(m.n, int) for m in metrics)
+
+
+# --- the seam against the real harness trace -------------------------------
+
+
+def test_from_run_trace_flattens_the_real_harness_trace():
+    """The seam is wired, not merely documented.
+
+    ``harness.trace.RunTrace`` nests tool calls inside steps and names the
+    observation field differently; this asserts the adapter bridges that, and
+    that the loop's three loop-detection kinds all count as loop detection.
+    """
+    from harness.trace import BindKind, RunTrace, StepRecord, TerminationReason
+    from harness.trace import ToolCallRecord as HarnessCall
+
+    from eval.trajectory import from_run_trace
+
+    run = RunTrace(run_id="r1", domain="fixture", model="scripted")
+    run.steps.append(
+        StepRecord(
+            index=1,
+            text="Looking at the structure.",
+            finish_reason="tool_calls",
+            tool_calls=[
+                HarnessCall(
+                    name="draft.profile",
+                    arguments={},
+                    signature="draft.profile({})",
+                    ok=True,
+                    observation="sections: Introduction Ablation",
+                )
+            ],
+            usage=Usage(input_tokens=100, output_tokens=10, cost_usd=0.001),
+        )
+    )
+    run.steps.append(StepRecord(index=2, text="The ablation is thin.", finish_reason="stop"))
+    run.record_bind(BindKind.LOOP_OSCILLATION, step=2)
+    run.termination = TerminationReason.MODEL_DONE
+    run.final_text = "The ablation is thin."
+
+    trace = from_run_trace(run, draft_id="d1", findings=("thin ablation",))
+
+    assert trace.draft_id == "d1"
+    assert [c.name for c in trace.calls] == ["draft.profile"]
+    assert trace.calls[0].step == 1 and trace.calls[0].result_text.startswith("sections:")
+    assert [t.step for t in trace.turns] == [1, 2]
+    assert trace.termination_reason == "model_done"
+
+    # LOOP_OSCILLATION is one of three loop kinds and must count as detection.
+    assert loop_detection_trigger_rate([trace]).value == pytest.approx(1.0)
+    assert step_budget_bind_rate([trace]).value == pytest.approx(0.0)
+    assert tokens_per_finding([trace]).value == pytest.approx(110.0)
+    assert cost_per_finding([trace]).lower_bound is False
