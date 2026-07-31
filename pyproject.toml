@@ -19,6 +19,13 @@ noesis = [
 dev = [
     "pytest>=8.0",
     "pytest-timeout>=2.3",
+    # Not optional for measurement, despite being optional for the code. The
+    # character-count fallback in harness/context.py runs 0.90x-1.20x of
+    # cl100k_base depending on whether the content is prose or JSON, and a
+    # context ceiling swept at 16k/32k/64k is only meaningful if the tokenizer
+    # under it is the real one. Tests parametrize over both backends; CI must
+    # have both available or half that coverage silently disappears.
+    "tiktoken>=0.7",
 ]
 
 [build-system]
