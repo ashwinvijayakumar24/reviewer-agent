@@ -1,0 +1,23 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.DS_Store
+
+# Secrets. Nothing in this repo ever needs a committed key.
+.env
+.env.*
+!.env.example
+
+# Run outputs. The append-only result sinks are tracked; raw traces are not.
+runs/
+*.trace.jsonl
+eval/results/raw/
+
+# Fixtures are generated from a Noesis checkout by scripts/build_fixtures.py.
+# The small committed bundle under fixtures/ IS tracked -- that is what makes a
+# fresh clone runnable. Anything larger stays local.
+fixtures/large/

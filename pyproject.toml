@@ -1,0 +1,37 @@
+[project]
+name = "reviewer-agent"
+version = "0.1.0"
+description = "An autonomous manuscript-critique agent, benchmarked head-to-head against a hand-built 18-node review DAG on identical human-authored labels."
+requires-python = ">=3.11"
+dependencies = [
+    "openai>=1.40",
+    "pydantic>=2.7",
+]
+
+[project.optional-dependencies]
+# Only needed to regenerate fixtures from a Noesis checkout, or to run the
+# Noesis-backed adapter. A plain `pip install -e .` runs the whole test suite
+# and the demo without these.
+noesis = [
+    "pymupdf>=1.24",
+    "tiktoken>=0.7",
+]
+dev = [
+    "pytest>=8.0",
+    "pytest-timeout>=2.3",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["harness*", "adapters*", "eval*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+timeout = 120
+markers = [
+    "noesis: requires NOESIS_PATH to point at a Noesis checkout",
+    "live: spends real money on a model provider",
+]
