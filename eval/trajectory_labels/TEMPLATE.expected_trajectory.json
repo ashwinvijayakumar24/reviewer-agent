@@ -1,0 +1,13 @@
+{
+  "schema": "expected_trajectory_v1",
+  "draft_id": "<fixture directory name under fixtures/>",
+  "labeled_by": "<who labeled this, by hand>",
+  "notes": "Label only the steps where one tool is clearly better than another. Skip steps where any choice is defensible -- a label nobody would agree with measures the labeler, not the agent. This file is human-authored; nothing generates it. n on tool_selection_accuracy is the number of entries in `steps`, so leaving a step out lowers n rather than inventing a label.",
+  "steps": [
+    {
+      "step": 1,
+      "expected_tools": ["draft.profile", "draft.list_sections"],
+      "rationale": "Why any of these is right, and why the alternatives are not."
+    }
+  ]
+}

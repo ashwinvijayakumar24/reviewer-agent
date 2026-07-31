@@ -1,0 +1,28 @@
+{
+  "schema": "expected_trajectory_v1",
+  "draft_id": "iclr_2024_graph_attention",
+  "labeled_by": "hand-labeled, worked example",
+  "notes": "Worked example for the template. Six steps taken, four labeled: steps 3 and 6 are unlabeled because reading another Results page and searching the literature are both defensible there, and forcing a choice would score the labeler's taste.",
+  "steps": [
+    {
+      "step": 1,
+      "expected_tools": ["draft.profile"],
+      "rationale": "The cheap structural read comes first. Any LLM-backed tool at step 1 is spending before knowing whether the manuscript even has an experiments section."
+    },
+    {
+      "step": 2,
+      "expected_tools": ["draft.get_section"],
+      "rationale": "The profile named the sections; the next move is to read one. Searching the literature before reading the claim is retrieval without a query."
+    },
+    {
+      "step": 4,
+      "expected_tools": ["anchor.verify"],
+      "rationale": "A quote was about to be attributed to the manuscript. The anchor check is free relative to a wrong quote in the final review, so it should precede the claim, not follow it."
+    },
+    {
+      "step": 5,
+      "expected_tools": ["citation.check"],
+      "rationale": "The claim 'prior work has not addressed X' is the one place the expensive tool earns its cost. Asserting it from the search snippet alone is the failure mode this step exists to catch."
+    }
+  ]
+}
