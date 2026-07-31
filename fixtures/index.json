@@ -1,0 +1,37 @@
+{
+ "schema": 1,
+ "source": "noesis scripts/eval (ICLR 2024 OpenReview eval set)",
+ "chunk_chars": 1200,
+ "chunk_overlap": 200,
+ "drafts": [
+  {
+   "draft_id": "10eQ4Cfh8p",
+   "title": "SIMULTANEOUS GENERATION AND IMPROVEMENT: A UNIFIED RL PARADIGM FOR FJSP OPTIMIZATION",
+   "sections": 8,
+   "review_units": 79,
+   "reference_docs": 8,
+   "unreadable_sources": [],
+   "chunks": 512
+  },
+  {
+   "draft_id": "kKRbAY4CXv",
+   "title": "Neural Evolutionary Kernel Method: A Knowledge-Based Learning Architechture for Evolutionary PDEs",
+   "sections": 12,
+   "review_units": 72,
+   "reference_docs": 8,
+   "unreadable_sources": [],
+   "chunks": 623
+  },
+  {
+   "draft_id": "cXs5md5wAq",
+   "title": "Modelling Microbial Communities with Graph Neural Networks",
+   "sections": 8,
+   "review_units": 61,
+   "reference_docs": 8,
+   "unreadable_sources": [
+    "friedman_2017_community_structure_follows_simple_assembly_rules_in_microbial_mic: FileDataError"
+   ],
+   "chunks": 746
+  }
+ ]
+}
