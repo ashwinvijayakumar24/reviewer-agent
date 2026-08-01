@@ -177,6 +177,20 @@ means 94% of the weighted concerns four human reviewers raised were missed.
 Noesis's own published `mean_weakness_recall` of 0.1872 is on a different paper
 set with a wider item definition and must not be quoted as either column here.
 
+> ↻ **2026-08-01 — that 94% was measured at an uncalibrated threshold, and the
+> corrected figure is not a drop-in replacement for it.** This line is
+> *severity-weighted recall on this document's corpus* at `COS_THRESHOLD = 0.55`.
+> The re-baseline is *distinct-unit counts on the ceiling corpus* at the
+> calibrated 0.44, where the union misses **63.7% of all 212 units** and
+> **51.3% of the 76 addressable ones**. Different corpora, different estimands,
+> different config hashes — **the two are not differenceable**, so 63.7% does
+> not simply replace 94%.
+>
+> What is safe to say: 94% **overstates** the miss rate, because at 0.55 four in
+> five true matches never reached the confirmation judge (prefilter recall 0.202
+> [0.081, 0.424] against 0.842 [0.625, 0.945] at 0.44). What does not change:
+> neither system is a useful reviewer yet.
+
 ---
 
 ## 3. Grounding

@@ -71,8 +71,12 @@ the single-actor configuration did.
 
 1. **The DAG ran degraded** — empty corpus, so its literature and gap nodes
    returned nothing.
-2. **Both systems miss 94% of weighted human concerns.** This measures how far a
-   critique agent is from useful, not that it is useful.
+2. **Both systems miss most of what human reviewers raised** — calibrated, the
+   union misses **63.7% of all 212 units** and **51.3% of the 76 addressable
+   ones**. (The *94%* figure this line used to carry was measured at the
+   uncalibrated 0.55 threshold; see the correction box above.) The conclusion is
+   unchanged: this measures how far a critique agent is from useful, not that it
+   is useful.
 3. The agent still matches **fewer units in absolute count** (19 vs 21).
 4. **4–6 of 8 triaged concerns are never dispatched** — coverage is partial by
    construction, and recorded as such.
