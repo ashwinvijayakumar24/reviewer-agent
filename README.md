@@ -3,7 +3,7 @@
 An autonomous manuscript-critique agent, benchmarked head-to-head against a
 hand-built 18-node review DAG on identical labels.
 
-**545 tests. Green on a fresh clone with no external dependencies.**
+**561 tests. Green on a fresh clone with no external dependencies.**
 
 ---
 
