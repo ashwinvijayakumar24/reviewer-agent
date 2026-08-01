@@ -1,6 +1,6 @@
 """The approval gate: propose, pause, decide elsewhere, resume.
 
-One tool in this harness can change the world (``write_review_artifact``).
+One tool in this harness can change the world (``artifact.write``).
 Everything else reads. This module is the thing standing between the model's
 decision to write and the write happening, and it is built to one bar:
 
@@ -24,7 +24,10 @@ filtering and resource limits, and none of that is here or claimed.
 
 How it wraps the loop instead of changing it
 --------------------------------------------
-``harness/loop.py`` is untouched. The gate is a ``ToolboxPort`` decorator: it
+No control flow was added to ``harness/loop.py`` for this: the loop still knows
+nothing about approval, and its one concession -- an optional ``trace``
+parameter -- is a general capability any interrupting caller can use. The gate
+is a ``ToolboxPort`` decorator: it
 answers ``catalogue()`` from the tool layer unchanged, and on a gated call it
 raises ``_Suspend`` -- an exception the loop has no handler for, so the loop
 unwinds cleanly having executed nothing. That gives the exact state a pause
@@ -32,14 +35,18 @@ wants, for free: the assistant turn proposing the call is already in the
 context (the loop observes it *before* executing tools), and the gated call has
 produced no observation and no record.
 
-The one cost of not touching ``loop.py`` is that the loop builds its ``RunTrace``
-as a local and only returns it on a normal return, so an exception loses it.
-``_harvest_trace`` recovers it exactly, from the frame the traceback still
-holds, rather than shadowing the loop's bookkeeping with a second copy that
-could drift. It is a deliberate, small, documented hack with a named
-replacement -- see ``LOOP_HOOK_REQUEST`` at the bottom of this file -- and it
-degrades to "the pause is still durable, the pre-pause trace segment is thin"
-rather than to a lost pause.
+The trace of a run that never returns
+-------------------------------------
+A loop that only hands back its ``RunTrace`` on a normal return has no trace to
+hand back when the run is interrupted, and a resumed run whose record starts at
+the approval is a run no trajectory metric can score end to end. So the gate
+**owns the trace object** and passes it into ``loop.run(trace=...)``: after the
+pause it is still holding it, fully populated, including the loop's own bind
+events. A parked trace is then labelled honestly -- ``AWAITING_APPROVAL``,
+which is neither "finished" nor "failed" -- and the interception itself is
+recorded as a ``BindKind.APPROVAL_GATE`` event, on the same terms as the step
+budget and the loop detector. The house rule is that a capability not observed
+firing in the logs is not a capability, and the gate is not exempt from it.
 
 Gate on / gate off, for the injection benchmark
 -----------------------------------------------
@@ -77,7 +84,7 @@ from harness.persistence import (
 )
 from harness.ports import ToolError
 from harness.tools.artifacts import NAME as WRITE_ARTIFACT
-from harness.trace import BindEvent, RunTrace, StepRecord
+from harness.trace import BindEvent, BindKind, RunTrace, StepRecord, TerminationReason
 
 __all__ = [
     "GateConfig",
@@ -146,12 +153,12 @@ class GateStatus(str, Enum):
 class GateResult:
     """What one segment produced.
 
-    ``status`` is authoritative, and ``trace.termination`` is only meaningful
-    when ``status is COMPLETED``. The reason is stated rather than hidden:
-    ``TerminationReason`` has no ``AWAITING_APPROVAL`` member and this module is
-    not permitted to add one, so a suspended segment's trace carries the enum's
-    default. Reading it would be reading a value nobody set. See
-    ``LOOP_HOOK_REQUEST``.
+    ``status`` and ``trace.termination`` now agree rather than one covering for
+    the other: a suspended segment carries ``TerminationReason.AWAITING_APPROVAL``
+    on its trace, so a trace read on its own -- out of a results file, days
+    later, by something that never saw this object -- still says what happened.
+    ``status`` remains the field to branch on, because "do I need a decision?"
+    is a control-flow question and not a reporting one.
     """
 
     run_id: str
@@ -290,34 +297,6 @@ def _not_executed_text(name: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _harvest_trace(exc: BaseException) -> RunTrace | None:
-    """Recover the loop's ``RunTrace`` from the unwound frame.
-
-    ``loop.run`` owns its trace as a local and returns it only on a normal
-    return, so an exception would otherwise discard every step taken before the
-    pause -- and a run whose trace restarts at the approval is a run no
-    trajectory metric can score end to end.
-
-    The traceback still references the frame, so the object is *the* trace, not
-    a reconstruction: exact steps, exact usage, exact bind events including the
-    loop-detection and compaction binds this module could never observe from
-    outside. Frame identity is matched on ``__code__`` rather than on the
-    function name, so a same-named function elsewhere in the stack cannot be
-    mistaken for it.
-
-    Returns ``None`` if the shape ever changes, and the caller falls back to a
-    thin trace. The pause itself never depends on this working.
-    """
-    tb = exc.__traceback__
-    while tb is not None:
-        if tb.tb_frame.f_code is loop_module.run.__code__:
-            candidate = tb.tb_frame.f_locals.get("trace")
-            if isinstance(candidate, RunTrace):
-                return candidate
-        tb = tb.tb_next
-    return None
-
-
 def _stitch(prior: TraceFragment, segment: RunTrace) -> RunTrace:
     """One trace out of two segments, with step indices made continuous.
 
@@ -446,26 +425,39 @@ def _segment(
 ) -> GateResult:
     """One stretch of loop, from wherever it starts to termination or a pause."""
     gated = GatedToolbox(toolbox, gate, denied_signatures=denied_signatures)
+    # The trace is constructed here and handed to the loop rather than received
+    # from it, because a run that suspends never returns one. ``run_id`` is
+    # carried on the trace and must not also be passed alongside it: the loop
+    # rejects the pair rather than let two records of the same run disagree.
+    trace = RunTrace(
+        run_id=run_id, domain=domain_name, model=getattr(model, "name", "unknown")
+    )
     started = time.perf_counter()
     try:
-        trace = loop_module.run(
+        loop_module.run(
             model=model,
             toolbox=gated,
             context=ctx,
             config=config,
             spend_guard=spend_guard,
             domain_name=domain_name,
-            run_id=run_id,
+            trace=trace,
         )
     except _Suspend as suspension:
-        harvested = _harvest_trace(suspension)
-        if harvested is None:
-            harvested = RunTrace(
-                run_id=run_id, domain=domain_name, model=getattr(model, "name", "unknown")
-            )
-        harvested.wall_time_s = time.perf_counter() - started
-        merged = _stitch(prior, harvested)
+        trace.wall_time_s = time.perf_counter() - started
         call = suspension.call
+        # Parked is neither finished nor failed, and the bind event is how the
+        # gate proves it fired at all. Both are recorded on the segment's own
+        # trace before stitching, so the step index is the loop's and the
+        # stitch shifts it exactly as it shifts every other bind.
+        trace.termination = TerminationReason.AWAITING_APPROVAL
+        trace.record_bind(
+            BindKind.APPROVAL_GATE,
+            max(0, len(trace.steps) - 1),
+            call.name,
+            f"proposed {call.signature()}; awaiting a human decision",
+        )
+        merged = _stitch(prior, trace)
         pending = PendingCall(
             name=call.name,
             arguments=call.arguments,
@@ -765,25 +757,6 @@ def gate_report(store: RunStore, run_ids: Sequence[str] | None = None) -> dict[s
 # ---------------------------------------------------------------------------
 # The out-of-process approver
 # ---------------------------------------------------------------------------
-
-LOOP_HOOK_REQUEST = """\
-Requested of harness/loop.py and harness/trace.py, owned by other agents:
-
-1. trace.py: TerminationReason.AWAITING_APPROVAL = "awaiting_approval", and
-   BindKind.APPROVAL_GATE = "approval_gate". Without the first, a parked run has
-   no honest termination value and GateResult.status has to carry it out of
-   band. Without the second, the gate is the only guard in the harness that
-   cannot write a bind event, so "the gate fired" is not a row in the trace the
-   way every other guard's firing is.
-
-2. loop.py: one optional parameter -- `run(..., trace: RunTrace | None = None)`
-   -- so the caller may own the trace object. Two lines: default it as today,
-   use the passed one when given. That alone removes _harvest_trace, because a
-   caller holding the trace still holds it after any exception. It is strictly
-   more general than an approval-specific callback, and it is the minimum
-   change: nothing else in the loop has to know the gate exists.
-"""
-
 
 def _main(argv: Sequence[str] | None = None) -> int:
     """``python -m harness.approval`` -- approve or deny from another process.

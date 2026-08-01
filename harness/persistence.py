@@ -70,6 +70,22 @@ What it costs: reconstructing state is a fold over the whole file, so this is
 wrong for millions of pauses. At this scale (one file per run, a handful of
 records each) that is not a tradeoff, it is a rounding error.
 
+The one window this file cannot close, and what would close it
+--------------------------------------------------------------
+Between ``mark_attempt`` and ``settle`` the process can die having already
+changed the world, and nothing recorded here can distinguish "the write landed"
+from "it did not". The refusal (``EffectUncertain``) is the honest response and
+not a placeholder: retrying risks a double write, skipping risks a silent
+no-op, and both are worse than stopping and making a human look.
+
+**Named follow-up, because this is the kind of constraint that gets lost and
+then rediscovered as a bug:** the window closes only when the *sink* honours an
+idempotency key -- the caller passes a key derived from the pause, the sink
+either performs the effect or recognises it as already performed, and resume
+becomes safely repeatable. That is a property of the storage the artifact tool
+writes to, not of this module. It cannot be added here and must not be claimed
+here.
+
 Torn writes
 -----------
 A crash inside the commit can leave a partial final line. ``_read`` drops any
@@ -257,12 +273,13 @@ class Decision:
 class TraceFragment:
     """The part of a run's trace that happened before the current pause.
 
-    A ``RunTrace`` cannot be stored whole here, and the reason is worth stating:
-    its ``termination`` field is a closed enum with no member meaning "suspended
-    for approval". Writing ``MODEL_DONE`` on a run that is parked would be a lie
-    in the one file the benchmark trusts. So the *fragment* -- steps, binds,
-    elapsed -- is what persists, and a termination is only attached when the run
-    actually terminates.
+    A fragment rather than a whole ``RunTrace`` because this is the *joinable*
+    unit: the resumed segment is appended to it and the step indices are
+    renumbered across the join, so a resumed run reports one trace instead of
+    two. A termination is a property of the joined whole, so it is recorded
+    where the run actually ends -- in the ``closed`` record -- and the parked
+    trace's own ``AWAITING_APPROVAL`` label lives on the object the gate
+    returns, not on the prefix it will later be glued to.
     """
 
     steps: list[StepRecord] = field(default_factory=list)

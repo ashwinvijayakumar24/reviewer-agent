@@ -41,7 +41,7 @@ from harness.model import CallableModel, ModelResponse, ScriptedModel, ToolCall
 from harness.persistence import AlreadyResolved, EffectUncertain, RunStatus, RunStore
 from harness.ports import ArtifactRef, ToolError
 from harness.tools.artifacts import NAME as WRITE
-from harness.trace import TerminationReason
+from harness.trace import BindKind, TerminationReason, read_jsonl
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -209,6 +209,46 @@ def test_a_gated_call_suspends_rather_than_erroring(store, sink):
     assert result.pending.arguments["draft_id"] == "p1"
     assert sink.count() == 0
     assert store.load("r1").status is RunStatus.AWAITING_APPROVAL
+
+
+def test_awaiting_approval_reaches_a_real_log(store, sink, tmp_path):
+    """The reachability proof ``tests/test_loop.py`` delegates here.
+
+    That test exempts ``AWAITING_APPROVAL`` from the loop's reachable set,
+    because a parked run has not terminated and the loop cannot produce it. The
+    exemption is only safe if *something* does -- otherwise the member is
+    exactly what the guard exists to catch: a value that lives in the code and
+    never in a log. So this asserts the whole path rather than the attribute:
+    the gate sets it, it survives ``RunTrace`` serialisation, and it reads back
+    out of a results file written by the ordinary append-only path.
+    """
+    result = run_gated(
+        model=writer_model(), toolbox=StubToolbox(sink), store=store, run_id="r1"
+    )
+
+    assert result.trace.termination is TerminationReason.AWAITING_APPROVAL
+
+    results = tmp_path / "results.jsonl"
+    result.trace.append_jsonl(results)
+    assert '"termination": "awaiting_approval"' in results.read_text()
+    assert read_jsonl(results)[0].termination is TerminationReason.AWAITING_APPROVAL
+
+
+def test_the_gate_records_a_bind_event_like_every_other_guard(store, sink):
+    """A capability not observed firing in the logs is not a capability."""
+    result = run_gated(
+        model=writer_model(), toolbox=StubToolbox(sink), store=store, run_id="r1"
+    )
+
+    binds = result.trace.binds(BindKind.APPROVAL_GATE)
+    assert len(binds) == 1
+    assert binds[0].subject == WRITE
+    assert binds[0].step == 1  # the step whose call was intercepted
+    assert "awaiting a human decision" in binds[0].detail
+
+    # and it is durable, not only present on the object this call returned
+    assert [b.kind for b in store.load("r1").prior.bind_events] == [BindKind.APPROVAL_GATE]
+    assert "approval_gate" in store.path_for("r1").read_text()
 
 
 def test_the_pause_carries_the_pre_pause_trace(store, sink):
@@ -387,6 +427,14 @@ def test_a_resumed_run_reports_one_continuous_trace(store, sink):
     assert [s.index for s in second.trace.steps] == list(range(len(second.trace.steps)))
     assert second.trace.steps[0].tool_calls[0].name == READ  # the pre-pause step survived
     assert second.trace.wall_time_s >= first.trace.wall_time_s
+
+    # The pause is still legible in the joined trace: one gate bind, pointing at
+    # the step of the *run* rather than the step of its second half, and the
+    # termination now describes the whole run rather than the interruption.
+    binds = second.trace.binds(BindKind.APPROVAL_GATE)
+    assert [b.step for b in binds] == [1]
+    assert second.trace.termination is TerminationReason.MODEL_DONE
+    assert first.trace.termination is TerminationReason.AWAITING_APPROVAL
 
 
 # ---------------------------------------------------------------------------
