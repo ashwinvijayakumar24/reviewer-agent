@@ -357,6 +357,20 @@ over `harness.worker.Worker`, and `ConcatSynthesis`. **`VerifyingSynthesis` was
 not used**, so this file publishes no verification rate, no rejection rate and
 no corroboration figure — there is nothing here to retract on that front.
 
+> **These rows predate commit `746eb62`.** That commit rewrote the worker system
+> prompt to ask for a groundable `QUOTE:` line, which changes what a worker
+> emits and therefore findings-per-worker. Phase B here ran under the previous
+> prompt, `6b4c1fa08fec8816`; `HEAD` is `a773cc3e4a922a6d`. **Do not difference
+> these rows against any later Phase B run.**
+>
+> The committed row does not carry a `worker_prompt_id` because the field did
+> not exist when it was written — a post-fix run would have collided with it
+> under an identical config hash while measuring a different agent. The field
+> now exists and is hashed from the live module (not a version string nobody
+> remembers to bump), so every future row separates on its own. This row is the
+> last one that needs a human to keep it apart, and this paragraph is that
+> human's instruction.
+
 ### 4.1 The result
 
 | Metric | n | Value |

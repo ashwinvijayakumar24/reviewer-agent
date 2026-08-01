@@ -9,6 +9,7 @@ spend ceiling.
 
 from __future__ import annotations
 
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -627,3 +628,28 @@ def test_an_empty_label_snapshot_refuses_to_run(monkeypatch, tmp_path):
     )
     with pytest.raises(SystemExit):
         rb.main(["--dry-run", "--results-dir", str(tmp_path)])
+
+
+def test_the_worker_prompt_is_in_the_phase_b_config_hash(tmp_path, domain, monkeypatch):
+    """A worker-prompt edit must not be differenceable against older Phase B rows.
+
+    Commit 746eb62 rewrote the worker prompt to ask for a groundable QUOTE line,
+    which changes findings-per-worker. Before this field existed, a post-fix
+    Phase B run produced the *same* config hash as a pre-fix one while measuring
+    a different agent -- the failure this repo has already paid for.
+    """
+    from harness import worker as worker_module
+
+    session = _session(tmp_path, domain)
+    session.dry_run = False
+    session.guard.spent_usd = session.guard.max_usd  # skip the run, keep the hash path
+
+    def config_hash():
+        prompt_id = hashlib.sha256(worker_module._SYSTEM.encode()).hexdigest()[:16]
+        return session.config(
+            context_ceiling=0, arm="orchestrated", phase="B", worker_prompt_id=prompt_id
+        ).config_hash
+
+    before = config_hash()
+    monkeypatch.setattr(worker_module, "_SYSTEM", worker_module._SYSTEM + "\nQUOTE: ...")
+    assert config_hash() != before

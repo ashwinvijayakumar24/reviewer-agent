@@ -51,6 +51,7 @@ for $0.0000, which is what makes this file testable without spending.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import random
@@ -229,8 +230,6 @@ def bundle_fingerprint(domain: Domain, draft_ids: Sequence[str]) -> str:
     ``eval/report.py`` will not let them be differenced. That is the same
     failure that has already cost this project a published result once.
     """
-    import hashlib
-
     payload: list[Any] = []
     for draft_id in sorted(draft_ids):
         profile = domain.draft.profile(draft_id)
@@ -1419,7 +1418,25 @@ def phase_b(session: Session, baseline: Sequence[SingleAgentRun]) -> dict[str, A
             ]
         )
 
-    config = session.config(context_ceiling=0, arm="orchestrated", phase="B")
+    # The worker's system prompt belongs in the Phase B hash for the same reason
+    # PROMPT_VERSION belongs in the Phase A hash: it changes what is measured.
+    # It is hashed from the live module rather than declared as a version string
+    # because nobody remembers to bump a version string -- and this exact miss
+    # already happened once. Commit 746eb62 rewrote the worker prompt to ask for
+    # a groundable QUOTE line, which changes findings-per-worker; the Phase B row
+    # committed alongside this file was measured under the previous prompt
+    # (`6b4c1fa08fec8816`) and predates this field.
+    from harness import worker as _worker_module
+
+    worker_prompt_id = hashlib.sha256(
+        getattr(_worker_module, "_SYSTEM", "").encode("utf-8")
+    ).hexdigest()[:16]
+    config = session.config(
+        context_ceiling=0,
+        arm="orchestrated",
+        phase="B",
+        worker_prompt_id=worker_prompt_id,
+    )
     session.record("phase_b", f"orchestrated-n{len(rows)}", config, metrics, cost)
     out["orchestrations"] = rows
     out["metrics"] = metrics
