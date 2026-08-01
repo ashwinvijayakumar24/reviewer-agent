@@ -292,3 +292,44 @@ def test_runner_exits_two_without_a_checkout(monkeypatch, capsys):
 def test_module_imports_without_a_checkout():
     """The standing claim: a fresh clone imports everything."""
     assert json.dumps(sorted(h2ho.__all__))
+
+
+# ---------------------------------------------------------------------------
+# The decision record
+# ---------------------------------------------------------------------------
+
+
+def test_this_arm_writes_a_separate_decision_record(tmp_path):
+    """Shared writer, separate file. Appending this arm's decisions into the
+    head-to-head's record would put two label snapshots in one audit trail, and
+    the file has no key to separate them by."""
+    path = tmp_path / f"{h2ho.SINK_NAME}_decisions.jsonl"
+    written = h2ho.append_decisions(
+        path,
+        run_id="h2ho-abc123-orchestrated",
+        decisions=[
+            {
+                "stage": "confirmed",
+                "noesis_text": "The ablation does not isolate the gating module.",
+                "unit_text": "How much of the gain is the gating module?",
+                "unit_id": "u17",
+                "cosine": 0.71,
+                "cos_threshold": 0.55,
+                "confirmed": True,
+                "reason": "same concern",
+                "verdict_source": "cache",
+            }
+        ],
+        match_stats={"confirm_cache_hits": 1, "confirm_live_verdicts": 0},
+        label_snapshot_id="abc123",
+        draft_of={"The ablation does not isolate the gating module.": "d1"},
+        arms_of={"The ablation does not isolate the gating module.": ["orchestrated"]},
+    )
+    assert written == 2
+    assert path.name != "headtohead_decisions.jsonl"
+    header, decision = (json.loads(x) for x in path.read_text().splitlines())
+    assert header["reproducible"] is True
+    assert header["verdict_source_counts"] == {"cache": 1, "live": 0}
+    assert decision["arms"] == ["orchestrated"]
+    assert decision["draft_id"] == "d1"
+    assert decision["unit_text"]  # the label side of the match is legible

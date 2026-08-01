@@ -86,6 +86,7 @@ from eval.run_benchmarks import (
 from eval.run_headtohead import (
     MATCH_CACHE,
     ArmResult,
+    append_decisions,
     arm_metrics,
     load_labels,
     match_findings,
@@ -608,6 +609,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--detail-path", default=None)
+    parser.add_argument(
+        "--decisions-path",
+        default=None,
+        help=(
+            f"where the matcher audit trail is appended. Defaults to "
+            f"<results-dir>/{SINK_NAME}_decisions.jsonl. Tracked: it is the "
+            "evidence behind every recall number in the sink."
+        ),
+    )
     parser.add_argument("--api-key", default=None)
     args = parser.parse_args(argv)
 
@@ -669,16 +679,49 @@ def main(argv: Sequence[str] | None = None) -> int:
     print("\n== Scoring ==", flush=True)
     match_stats: dict[str, int] = {}
     matches: dict[str, set[str]] = {}
+    decisions: list[dict] = []
+    draft_of: dict[str, str] = {
+        t: d for d, run in arm.findings_by_run for t in run
+    }
     for draft_id in draft_ids:
         texts = [t for d, run in arm.findings_by_run if d == draft_id for t in run]
         if not texts:
             continue
         matches.update(
             match_findings(
-                texts, snapshot.for_draft(draft_id), cache_dir=MATCH_CACHE, stats=match_stats
+                texts,
+                snapshot.for_draft(draft_id),
+                cache_dir=MATCH_CACHE,
+                stats=match_stats,
+                decisions=decisions,
             )
         )
     print(f"  matcher: {match_stats} over {arm.findings} finding(s)", flush=True)
+
+    decisions_path = Path(
+        args.decisions_path or Path(args.results_dir) / f"{SINK_NAME}_decisions.jsonl"
+    )
+    written = append_decisions(
+        decisions_path,
+        run_id=f"h2ho-{snapshot.snapshot_id}-orchestrated",
+        decisions=decisions,
+        match_stats=match_stats,
+        label_snapshot_id=snapshot.snapshot_id,
+        draft_of=draft_of,
+        arms_of={t: ["orchestrated"] for t in draft_of},
+        note=(
+            "written by the orchestrated run that appended the matching row to "
+            f"{SINK_NAME}.jsonl; these are that run's own matcher decisions, not a "
+            "later re-scoring."
+        ),
+    )
+    live = match_stats.get("confirm_live_verdicts", 0)
+    print(
+        f"  decisions: {written} row(s) appended to {decisions_path} "
+        f"(cache={match_stats.get('confirm_cache_hits', 0)} live={live}; "
+        f"{'reproducible' if not live else 'NOT reproducible -- a live judge was consulted'})",
+        flush=True,
+    )
 
     # The DAG arm was pooled at r=2 in HEADTOHEAD.md; pooling this arm at the
     # same replicate count is the only way the two pooled figures are a

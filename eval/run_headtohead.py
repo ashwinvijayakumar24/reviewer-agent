@@ -34,6 +34,16 @@ would hand the agent free recall. The primary figure is therefore the mean of
 per-run recall, ``n`` = runs. A pooled figure at *matched* replicates is
 reported beside it.
 
+**Every matcher decision is persisted.** The sink carries metrics and no text,
+so for one wave of this benchmark it was impossible to check *which* finding had
+been credited against *which* review unit -- 0 of the agent's 56 findings and 2
+of the DAG's 99 were recoverable from ``headtohead.jsonl``, and the matcher's
+own decisions could not be audited at all. ``eval/results/headtohead_decisions.jsonl``
+is the fix: one row per judged pair and one per finding that never cleared the
+prefilter, each with both texts, the cosine, the threshold in force, the judge's
+verdict and reason, and whether that verdict came from cache or a live call. It
+is tracked, because an audit trail nobody else can read is not one.
+
 **Two verification haystacks, both published.** The agent's quotes are checked
 by ``NoesisAnchor`` against the manuscript the agent read; the DAG's anchors are
 checked by the same ``draft_evidence_gate`` predicate against the
@@ -53,7 +63,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterable, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
 from adapters.noesis import DEFAULT_DRAFT_IDS, build_domain
 from harness.model import SpendGuard
@@ -77,9 +87,12 @@ from eval.run_benchmarks import (
 
 __all__ = [
     "DAG_PROMPT_VERSION",
+    "DECISIONS_NAME",
+    "DECISION_RECORD_CONTAINS",
     "SINK_NAME",
     "ArmResult",
     "agent_arm",
+    "append_decisions",
     "dag_arm",
     "load_labels",
     "main",
@@ -102,6 +115,25 @@ MATCH_CACHE = RESULTS_DIR / ".matchcache"
 
 #: OpenReview gold files, relative to a Noesis checkout root.
 _GOLD_SUBDIR = ("scripts", "eval", "openreview", "ICLR.cc_2024_Conference")
+
+#: Basename of the tracked decision record. ``.jsonl``, not ``.trace.jsonl``:
+#: the gitignore excludes the latter, and this file is the audit trail for every
+#: recall number the sink publishes, so it has to travel with the sink.
+DECISIONS_NAME = "headtohead_decisions"
+
+#: Stated in the header of every decision file, because the file carries text
+#: rather than numbers and a reader should not have to infer that from the rows.
+DECISION_RECORD_CONTAINS = (
+    "One row per matcher decision behind the recall figures in the sink. Rows carry "
+    "VERBATIM TEXT: 'noesis_text' is a finding written by the system under test about "
+    "an ICLR 2024 submission and may quote or paraphrase that manuscript; 'unit_text' is "
+    "a segment of a real, publicly posted ICLR 2024 reviewer comment. Neither is "
+    "redacted. stage=confirmed means the pair cleared the cosine prefilter and the "
+    "gpt-5.2 confirmer said the two raise the same concern; stage=rejected means it "
+    "cleared the prefilter and the confirmer said no; stage=below_cosine_threshold means "
+    "the finding never reached the confirmer at all and 'unit_text' is the nearest unit "
+    "it failed against. Append-only: a re-run appends, it never rewrites."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -161,6 +193,7 @@ def match_findings(
     *,
     cache_dir: Path = MATCH_CACHE,
     stats: dict[str, int] | None = None,
+    decisions: list[dict] | None = None,
 ) -> dict[str, set[str]]:
     """``{finding text -> set of unit_ids it was confirmed to raise}``.
 
@@ -169,6 +202,9 @@ def match_findings(
     matcher is quadratic in its two input lists and a finding restated in three
     runs is one claim, so matching it three times would pay three times for one
     verdict and could return three different ones.
+
+    ``decisions``, when given, is extended with the matcher's audit rows -- see
+    :data:`DECISION_RECORD_CONTAINS`.
     """
     baseline.noesis_module_path()
     from scripts.eval import match as match_mod  # type: ignore[import-not-found]
@@ -178,7 +214,9 @@ def match_findings(
         return {text: set() for text in unique}
     items = [{"id": str(i), "text": text} for i, text in enumerate(unique)]
     unit_rows = [{"unit_id": u.unit_id, "text": u.text} for u in units]
-    matches = match_mod.match(items, unit_rows, cache_dir=cache_dir, stats=stats)
+    matches = match_mod.match(
+        items, unit_rows, cache_dir=cache_dir, stats=stats, decisions=decisions
+    )
 
     out: dict[str, set[str]] = {text: set() for text in unique}
     for row in matches:
@@ -187,6 +225,85 @@ def match_findings(
         index = int(row["noesis_id"])
         out[unique[index]].add(str(row["unit_id"]))
     return out
+
+
+def append_decisions(
+    path: Path,
+    *,
+    run_id: str,
+    decisions: Sequence[Mapping[str, Any]],
+    match_stats: Mapping[str, int],
+    label_snapshot_id: str,
+    draft_of: Mapping[str, str] | None = None,
+    arms_of: Mapping[str, Sequence[str]] | None = None,
+    note: str | None = None,
+) -> int:
+    """Append one header row and one row per decision. Returns rows written.
+
+    Append-only, in the same sense and for the same reason as
+    :class:`~eval.report.ResultSink`: opened in ``"a"``, one line per row, no
+    method here or anywhere else rewrites an existing line. A re-run of the same
+    scoring appends a second, identical block rather than replacing the first --
+    which is what makes "the two runs agreed" a checkable claim about the file
+    instead of a claim about a process nobody watched.
+
+    The header carries ``verdict_source`` counts and, from them, ``reproducible``.
+    A block whose verdicts all came from cache is exactly reproducible; one with
+    a live verdict in it is not, because the confirmation judge is not
+    deterministic at ``temperature=0``. The header says which this block was
+    rather than leaving a reader to assume the good case.
+
+    No timestamp, deliberately -- same rule as the board. Two runs over a warm
+    cache must produce byte-identical blocks, and a clock in the header would
+    make that untestable.
+
+    ``note`` is for provenance that the rows cannot carry themselves -- chiefly,
+    whether a block came from the run that wrote the sink row or from a later
+    re-scoring of the same findings. Those are different claims and a block that
+    does not distinguish them is not an audit trail.
+    """
+    live = int(match_stats.get("confirm_live_verdicts", 0) or 0)
+    cached = int(match_stats.get("confirm_cache_hits", 0) or 0)
+    header = {
+        "record_kind": "header",
+        "run_id": run_id,
+        "contains": DECISION_RECORD_CONTAINS,
+        "label_snapshot_id": label_snapshot_id,
+        "decisions": len(decisions),
+        "verdict_source_counts": {"cache": cached, "live": live},
+        "reproducible": live == 0,
+        "reproducibility_note": (
+            "Reproducibility here is a property of the confirm cache being complete, "
+            "not of the judge being deterministic. temperature=0 is not a guarantee: a "
+            "re-run under an identical config hash previously moved the DAG arm 56->57 "
+            "confirmed units. A verdict, once cached, is authoritative for its key and "
+            "is never re-judged."
+        ),
+        "match_stats": dict(match_stats),
+    }
+    if note:
+        header["note"] = note
+    rows: list[dict[str, Any]] = [header]
+    for decision in decisions:
+        text = str(decision.get("noesis_text") or "")
+        row: dict[str, Any] = {"record_kind": "decision", "run_id": run_id}
+        if draft_of is not None:
+            row["draft_id"] = draft_of.get(text)
+        if arms_of is not None:
+            # Which arm(s) produced this finding. Both arms are matched against
+            # the same units in one call, so without this a row cannot be
+            # attributed to the system whose recall it moved.
+            row["arms"] = sorted(arms_of.get(text, ()))
+        row.update(decision)
+        rows.append(row)
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = "".join(
+        json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n" for row in rows
+    )
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write(payload)
+    return len(rows)
 
 
 def severity_recall(
@@ -559,6 +676,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             "and this is the working evidence behind them."
         ),
     )
+    parser.add_argument(
+        "--decisions-path",
+        default=None,
+        help=(
+            f"where the matcher audit trail is appended. Defaults to "
+            f"<results-dir>/{DECISIONS_NAME}.jsonl. Tracked, unlike --detail-path: "
+            "it is the evidence behind every recall number in the sink."
+        ),
+    )
     parser.add_argument("--api-key", default=None)
     args = parser.parse_args(argv)
     detail: list[dict[str, Any]] = []
@@ -631,6 +757,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     arms = [a for a in (agent, dag) if a is not None]
     all_texts = [t for arm in arms for _d, texts in arm.findings_by_run for t in texts]
     per_draft_matches: dict[str, set[str]] = {}
+    decisions: list[dict] = []
+    draft_of: dict[str, str] = {}
+    arms_of: dict[str, set[str]] = {}
+    for arm in arms:
+        for d, run_texts in arm.findings_by_run:
+            for t in run_texts:
+                draft_of[t] = d
+                arms_of.setdefault(t, set()).add(arm.name)
     for draft_id in draft_ids:
         texts = [
             t
@@ -640,9 +774,37 @@ def main(argv: Sequence[str] | None = None) -> int:
             for t in run_texts
         ]
         per_draft_matches.update(
-            match_findings(texts, snapshot.for_draft(draft_id), stats=match_stats)
+            match_findings(
+                texts,
+                snapshot.for_draft(draft_id),
+                stats=match_stats,
+                decisions=decisions,
+            )
         )
     print(f"  matcher: {match_stats} over {len(all_texts)} finding(s)", flush=True)
+
+    decisions_path = Path(args.decisions_path or Path(args.results_dir) / f"{DECISIONS_NAME}.jsonl")
+    written = append_decisions(
+        decisions_path,
+        run_id=f"h2h-{snapshot.snapshot_id}-{'+'.join(a.name for a in arms)}",
+        decisions=decisions,
+        match_stats=match_stats,
+        label_snapshot_id=snapshot.snapshot_id,
+        draft_of=draft_of,
+        arms_of={k: sorted(v) for k, v in arms_of.items()},
+        note=(
+            "written by the head-to-head run that appended the matching rows to "
+            f"{SINK_NAME}.jsonl; these are that run's own matcher decisions, not a "
+            "later re-scoring."
+        ),
+    )
+    live = match_stats.get("confirm_live_verdicts", 0)
+    print(
+        f"  decisions: {written} row(s) appended to {decisions_path} "
+        f"(cache={match_stats.get('confirm_cache_hits', 0)} live={live}; "
+        f"{'reproducible' if not live else 'NOT reproducible -- a live judge was consulted'})",
+        flush=True,
+    )
 
     sink = ResultSink(Path(args.results_dir) / f"{SINK_NAME}.jsonl")
     matcher_note = (
