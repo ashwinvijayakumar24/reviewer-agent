@@ -229,6 +229,7 @@ def run(
     spend_guard: SpendGuard | None = None,
     domain_name: str = "unnamed",
     run_id: str | None = None,
+    trace: RunTrace | None = None,
 ) -> RunTrace:
     """Run the agent to termination and return its trace.
 
@@ -236,14 +237,33 @@ def run(
     stuck model are all *results*, and each returns a trace carrying the reason.
     An exception escaping here means the harness itself is broken, which is a
     different thing and should not be confusable with agent misbehaviour.
+
+    ``trace`` lets the caller own the object instead of receiving it at the end.
+    That matters for anything that *interrupts* a run rather than finishing it:
+    the approval gate suspends mid-flight for a human decision, and the record
+    of the steps taken before the pause is otherwise a local that dies with the
+    frame. The gate was recovering it by reaching into the unwound stack and
+    matching ``__code__`` identity -- correct, but a hack it should not have
+    needed. One optional parameter is strictly more general than an
+    approval-specific callback, and it costs two lines.
     """
     cfg = config or LoopConfig()
     ctx = context if context is not None else PassthroughContext()
-    trace = RunTrace(
-        run_id=run_id or uuid.uuid4().hex[:12],
-        domain=domain_name,
-        model=getattr(model, "name", "unknown"),
-    )
+    if trace is not None and run_id is not None and trace.run_id != run_id:
+        # Preferring one silently would let the run id in the results sink
+        # disagree with the run id in the trace, which is unrecoverable after
+        # the fact -- and identity drift between two records of the same thing
+        # has already cost this project one published result.
+        raise ValueError(
+            f"run_id={run_id!r} conflicts with the supplied trace's "
+            f"run_id={trace.run_id!r}; pass one or the other, not both"
+        )
+    if trace is None:
+        trace = RunTrace(
+            run_id=run_id or uuid.uuid4().hex[:12],
+            domain=domain_name,
+            model=getattr(model, "name", "unknown"),
+        )
     state = _State()
     started = time.perf_counter()
 

@@ -483,7 +483,18 @@ def test_every_termination_reason_is_reachable():
         ).termination
     )
 
-    assert reached == set(TerminationReason)
+    # AWAITING_APPROVAL is the one member the loop cannot produce, and that is
+    # structural rather than an oversight: the loop runs to termination, and a
+    # parked run has not terminated -- it is suspended, in another process,
+    # waiting on a human. The approval layer sets it, and tests/test_approval.py
+    # owns proving it reaches a real log.
+    #
+    # Named here rather than subtracted silently, so the guard this test exists
+    # for survives: a NEW member that nothing produces still fails, because the
+    # exemption is a fixed set of one and not "whatever happens to be missing".
+    loop_unreachable = {TerminationReason.AWAITING_APPROVAL}
+    assert reached == set(TerminationReason) - loop_unreachable
+    assert not (reached & loop_unreachable), "the loop must never park a run itself"
 
 
 # ---------------------------------------------------------------------------

@@ -55,6 +55,15 @@ class TerminationReason(str, Enum):
     CONTEXT_LIMIT = "context_limit"
     ERROR_FATAL = "error_fatal"
 
+    #: The run proposed a side-effecting call and parked for a human decision.
+    #: Unlike every other member this is not terminal -- the run resumes, in a
+    #: different process, possibly days later. It exists because a parked run
+    #: otherwise has no honest value here: it did not finish and it did not
+    #: fail, and recording either would corrupt the termination-reason
+    #: distribution Phase A publishes. A pause indistinguishable from a crash is
+    #: a gate nobody can measure.
+    AWAITING_APPROVAL = "awaiting_approval"
+
 
 class BindKind(str, Enum):
     """Which guard fired.
@@ -73,6 +82,13 @@ class BindKind(str, Enum):
     NON_RETRYABLE_TOOL = "non_retryable_tool"
     SPEND_GUARD = "spend_guard"
     CONTEXT_COMPACTION = "context_compaction"
+
+    #: A side-effecting call was intercepted and put to a human. Without this,
+    #: the approval gate is the only guard in the harness that cannot record a
+    #: bind event -- and the house rule is that a capability not observed firing
+    #: in the logs is not a capability. The gate has to be able to prove it bound
+    #: on the same terms as the step budget and the loop detector.
+    APPROVAL_GATE = "approval_gate"
 
 
 @dataclass(frozen=True)
