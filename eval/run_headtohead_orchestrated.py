@@ -516,6 +516,22 @@ def relaxed_scoring(
 # ---------------------------------------------------------------------------
 
 
+def matcher_cos_threshold() -> float:
+    """The cosine prefilter the scoring in this process will actually use.
+
+    Read from the matcher rather than declared here, for the same reason the
+    worker prompt is hashed from the live module: a declared constant can drift
+    out of step with the value that produced the numbers, and the drift is
+    invisible in the row. Noesis's default moved 0.55 -> 0.44 on 2026-08-01 and
+    ``NOESIS_MATCH_COS_THRESHOLD`` overrides it, so the value is not a constant
+    of this file at all.
+    """
+    baseline.noesis_module_path()
+    from scripts.eval import match as match_mod  # type: ignore[import-not-found]
+
+    return float(match_mod.COS_THRESHOLD)
+
+
 def build_run_config(
     *,
     model_name: str,
@@ -525,10 +541,19 @@ def build_run_config(
     dry_run: bool,
     tokenizer: str,
     dag_hash: str,
+    cos_threshold: float,
     orch_config: Any,
     identity: dict[str, Any],
 ) -> RunConfig:
     """The config hash. It must identify **both** systems in the comparison.
+
+    ``cos_threshold`` is the matcher's cosine prefilter and it is in the hash
+    because it moves every recall number in the row. The recorded row
+    ``f4c9c868e2651611`` was written with ``thresholds={}``, so its 0.55 figures
+    and its 0.45 sensitivity figures (Sec.5) sit under one hash and the rule
+    "never difference across config hashes" was unenforceable for exactly the
+    comparison that mattered. Rows written from here on separate: a 0.55 re-run
+    and a 0.44 re-run cannot collide.
 
     ``compared_against`` carries the DAG row's hash, because this arm's numbers
     are meaningless beside a different DAG arm and a row that did not say which
@@ -547,7 +572,7 @@ def build_run_config(
     return RunConfig(
         model_name=model_name,
         adapter_name="noesis",
-        thresholds={},
+        thresholds={"match_cos": cos_threshold},
         context_ceiling=0,
         prompt_version="orchestrated_v1",
         label_snapshot_id=snapshot_id,
@@ -773,6 +798,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         Metric("worker_slice_share_mean", coverage["mean_slice_share"], coverage["n_workers"])
     )
 
+    cos_threshold = matcher_cos_threshold()
     config = build_run_config(
         model_name=args.model,
         snapshot_id=snapshot.snapshot_id,
@@ -781,6 +807,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         dry_run=args.dry_run,
         tokenizer=counter.backend,
         dag_hash=dag["config_hash"],
+        cos_threshold=cos_threshold,
         orch_config=orch_config,
         identity=identity,
     )
@@ -790,7 +817,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         metrics=tuple(metrics),
         cost=cost,
         notes=(
-            "matcher=match_v1 cos>=0.55 embed=text-embedding-3-small confirm=gpt-5.2; "
+            f"matcher=match_v1 cos>={cos_threshold} embed=text-embedding-3-small "
+            "confirm=gpt-5.2; "
             "labels=atomize_reviews_v1 (model-segmented human reviews, not "
             f"human-authored); pooled at r={pooled_reps}; DAG arm read from "
             f"{Path(args.dag_sink).name}:{dag['config_hash']}, not re-run; "

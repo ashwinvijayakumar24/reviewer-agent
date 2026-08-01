@@ -38,14 +38,33 @@ costs less.**
 > **12 ± 2 (15.8%)**, up from 18.4% and 7.9%. **The pipeline did not change.
 > Only the measurement did.**
 >
-> **The orchestrated column has not been re-baselined**, and this is the honest
-> gap in this correction: the orchestrated arm's findings are not in the ceiling
-> corpus, so `19 of 212` remains a 0.55-era number. It therefore **cannot** be
-> compared against the `61`/`24` above, and neither can the 1.37× or the
-> `p ≈ 0.59`. Everything this file concludes is a comparison *within* one
-> threshold and survives intact; what does not survive is quoting `19 of 212` as
-> a current absolute. Bands are `ceil(10%)` of the count, from judge
+> **The orchestrated column cannot be re-baselined at 0.44, and §5.1 says
+> exactly why and exactly what replaces it.** This arm's 237 finding texts were
+> never persisted — the run predates the decision record — so there is no corpus
+> to re-score, and none will be reconstructed. What this arm *does* have is its
+> own sensitivity at **0.45**, computed at run time from those texts while they
+> still existed (§5), and 0.45 sits on calibration's **0.43–0.47 plateau**:
+>
+> | of 212 | at 0.55 | at 0.45 |
+> |---|---:|---:|
+> | single agent | 2 ± 1 | 11 ± 2 |
+> | **orchestrated** | **19 ± 2** | **50 ± 5** |
+> | DAG | 21 ± 3 | 60 ± 6 |
+>
+> **The ordering does not change and the gap widens.** The DAG leads by 2 units
+> at 0.55 (1.11×) and by 10 at 0.45 (1.20×). The orchestrated arm does not
+> overtake the DAG on units at either threshold. **The pipeline did not change.
+> Only the measurement did.** Bands are `ceil(10%)` of the count, from judge
 > run-to-run variance (κ(judge, judge) = 0.75–0.85 vs κ(judge, hand) = 0.647).
+>
+> **Two things this box will not do.** It will not quote a figure at 0.44 for
+> this arm — 0.45 is adjacent to 0.44, not equal to it; §5.1 gives the bound and
+> the measured step between them instead. And it will not give this arm's count
+> against the **76 defect-addressable** units, at either threshold: the row
+> persisted *how many* distinct units were matched and not *which*, so the
+> intersection with the taxonomy cannot be taken. Every other figure in this
+> project carries both denominators. This one carries one, and that is a defect
+> in the row, not a presentation choice.
 >
 > Source: Noesis `scripts/eval/ceiling/CALIBRATION.md` and `CEILING.md`.
 
@@ -71,7 +90,9 @@ correct statement is narrower and it has to carry two caveats:
 > At the configuration measured here, the orchestrated agent reaches recall
 > statistically indistinguishable from the degraded DAG's at roughly 40% of its
 > cost per verified finding. It still matches fewer review units in absolute
-> count (19 against 21) and it is still, in absolute terms, terrible: it
+> count — **19 ± 2 against 21 ± 3** at 0.55, and **50 ± 5 against 60 ± 6** at
+> the near-calibrated 0.45, so recalibration *widens* the DAG's lead rather than
+> closing it — and it is still, in absolute terms, terrible: it
 > reproduces **9%** of what four human reviewers weighted as their concerns
 > (pooled over all 12 runs; 0.0578 at the DAG's replicate count).
 
@@ -150,6 +171,12 @@ rises monotonically with replicate count, so 0.0902 over 12 runs against 0.0815
 over 6 is not a comparison — it is a statement that the arm with twice the runs
 pooled higher, which it must. The comparable pooled figure is the matched one at
 r=2 (0.0578 against 0.0815), and the primary figure is the per-run mean.
+
+> ↻ **2026-08-01 — the two unit counts are at `COS_THRESHOLD = 0.55` and neither
+> is quotable to the integer: 19 ± 2 against 21 ± 3.** At the near-calibrated
+> 0.45 the same run reads **50 ± 5 against 60 ± 6** (§5), so the DAG's lead
+> widens from 2 units to 10 and the ordering is unchanged. There is no figure for
+> this arm at the deployed 0.44 and there cannot be — see §5.1.
 
 Per manuscript, pooled over that arm's own runs:
 
@@ -331,8 +358,8 @@ their own runs:
 
 | | single agent | orchestrated | DAG | DAG ÷ orch |
 |---|---:|---:|---:|---:|
-| units matched at 0.55 | 2 | **19** | 21 | |
-| units matched at 0.45 | 11 | **50** | 60 | |
+| units matched at 0.55 | 2 ± 1 | **19 ± 2** | 21 ± 3 | |
+| units matched at 0.45 | 11 ± 2 | **50 ± 5** | 60 ± 6 | |
 | pooled recall at 0.55 | 0.0098 | **0.0902** | 0.0815 | 0.90× |
 | pooled recall at 0.45 | 0.0520 | **0.2448** | 0.2807 | 1.15× |
 
@@ -348,6 +375,68 @@ findings average 643 characters against the single agent's 214 — bites the
 orchestrated arm far less, because a worker's `FINDING:` line concatenated with
 its `QUOTE:` is not a one-clause sentence. `M2` survives as a confound; it is
 bounded here at a factor that cannot invert anything.
+
+### 5.1 At the calibrated 0.44 — the bound, and why there is not a figure
+
+**The 237 finding texts this arm produced were not persisted, so this arm cannot
+be re-scored at 0.44 and will not be.** The decision record that makes a
+re-scoring possible (`eval/results/headtohead_decisions.jsonl`, commit
+`8d6d8ed`) was written *after* this run; `headtohead_orchestrated.jsonl` carries
+metrics and no text, this arm never wrote a trace, `--detail-path` defaults to
+`None` and no detail file was written, and the matcher's confirm cache is keyed
+on `sha256(prompt, model, pair)` and stores only a verdict and a reason. There is
+no `headtohead_orchestrated_decisions.jsonl` and there never can be one for
+config hash `f4c9c868e2651611`. The corpus is gone. Reconstructing it by re-running
+the orchestrator would produce a *different* sample under a different hash, and
+publishing that as this row's re-baseline would be a fabrication.
+
+**What survives is enough to answer the question that was asked.** Four facts,
+each recorded rather than inferred:
+
+| | value | where |
+|---|---|---|
+| units at `cos ≥ 0.55` | **19 ± 2** of 212 | `headtohead_orchestrated.jsonl`, `distinct_units_matched` |
+| units at `cos ≥ 0.45` | **50 ± 5** of 212 | §5 above, computed in-run from the texts |
+| prefilter is monotone | `match.match` scores the **full cross product** and drops a pair only on `cosine < COS_THRESHOLD` — no `top_k`, no cap | Noesis `scripts/eval/match.py` |
+| 0.45 → 0.44 step, measured | DAG **57 → 61**, single agent **23 → 24**, union **73 → 77** | Noesis ceiling corpus, below |
+
+From the second and third: **units at 0.44 ≥ 50 ± 5 of 212.** Lowering the
+threshold admits a superset of candidate pairs and a cached verdict is
+authoritative for its key, so the confirmed set can only grow. That is a bound,
+and it is the strongest statement this arm's surviving evidence supports.
+
+**The step from 0.45 to 0.44, measured on the two arms whose texts do survive.**
+`scripts/eval/ceiling/score_ceiling.run()` over the 201-finding ceiling corpus
+and the same 212 units, at both thresholds, **fully cache-served — 0 live
+verdicts, `EVAL_REPLAY_ONLY=1`, $0.0000** — and byte-identical on a second run:
+
+| of 212 | 0.45 (`b022a3c88f8fd59a`) | 0.44 (`06723c2f759c246a`) | step |
+|---|---:|---:|---:|
+| DAG | 57 ± 6 | 61 ± 7 | +4 (+7.0%) |
+| single agent | 23 ± 3 | 24 ± 3 | +1 (+4.3%) |
+| union | 73 ± 8 | 77 ± 8 | +4 (+5.5%) |
+
+Both hashes carry their threshold, and the 0.44 hash reproduces the one RECAL
+published. **This table is not a figure for the orchestrated arm.** It says the
+0.45→0.44 step is small on this corpus — between +4.3% and +7.0% — which is why
+0.45 is a defensible stand-in for a threshold that cannot be measured here. It is
+not licence to multiply 50 by 1.05 and print the product: that would be a
+different corpus's step applied to an arm whose findings are not in it, i.e. a
+number with no measurement behind it. **50 ± 5 at 0.45, and ≥ 50 at 0.44. No
+figure at 0.44.**
+
+**Two caveats on the comparison, both against this arm's favour being
+overstated.** The pooled unit counts are each over that arm's *own* runs — 12 for
+the orchestrated arm, 6 for the DAG — and pooling rises monotonically with
+replicates, so the DAG's 21 and 60 are the more thinly-pooled numbers and it wins
+anyway. And the `f4c9c868e2651611` row was written with `thresholds={}`: **the
+cosine threshold was never in this arm's config hash**, so its 0.55 headline and
+its 0.45 sensitivity — 19 units and 50 units — sit under one identifier, and the
+rule "never difference across config hashes" was unenforceable for precisely the
+pair of numbers that mattered. Fixed forward in `build_run_config`
+(`thresholds={"match_cos": ...}`, read from the live matcher, not declared) and
+pinned by `test_the_matcher_threshold_is_in_the_config_hash`. The recorded row
+keeps its own hash and is not rewritten.
 
 ---
 
@@ -485,8 +574,11 @@ that ever ran.
 
 - It does not say the orchestrated agent is as good as the DAG. It says that at
   n=6 and n=12 the difference in severity-weighted recall is not
-  distinguishable (t = 0.57), that the orchestrated arm matched 19 review units
-  to the DAG's 21, and that it did so at 40% of the cost per verified finding.
+  distinguishable (t = 0.57), that the orchestrated arm matched **19 ± 2** review
+  units to the DAG's **21 ± 3** at `cos ≥ 0.55` — and **50 ± 5** to its
+  **60 ± 6** at the near-calibrated 0.45 — and that it did so at 40% of the cost
+  per verified finding. At neither threshold does it match more units than the
+  DAG, and at the calibrated one there is no figure for it at all (§5.1).
 - It does not say the agent architecture beats the DAG. `HEADTOHEAD.md`'s DAG
   arm ran **degraded**, with no reference corpus; a DAG with a populated project
   is not measured anywhere in this repository.

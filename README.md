@@ -46,9 +46,18 @@ were published, including the one that lost.
 > judgements of the same 80 pairs gave 10/13/13/10 positives. **No unit count
 > here is quotable to the integer.**
 >
-> Three limits on this correction. The **orchestrated** arm was not re-baselined
-> — its findings are not in the ceiling corpus — so its `19` stays a 0.55-era
-> number and is not comparable to the `61`/`24` above. The re-baseline is
+> Three limits on this correction. The **orchestrated** arm **cannot** be
+> re-baselined at 0.44: its 237 finding texts were never persisted, so there is
+> no corpus to re-score and none will be reconstructed. Its `19` stays a 0.55-era
+> number, not comparable to the `61`/`24` above. What it has instead is its own
+> recorded sensitivity at **0.45** — on calibration's 0.43–0.47 plateau — where
+> it reads **50 ± 5 of 212** against the DAG's **60 ± 6**, up from **19 ± 2**
+> against **21 ± 3**. **The ordering does not change and the DAG's lead widens**,
+> from 2 units to 10. At 0.44 the arm is bounded at **≥ 50** and has no figure;
+> and at no threshold does it have a count against the addressable 76, because
+> the row recorded how many units it matched and not which
+> ([`HEADTOHEAD_ORCHESTRATED.md`](HEADTOHEAD_ORCHESTRATED.md) §5.1). The
+> re-baseline is
 > distinct-unit counts on the ceiling corpus (201 findings pooled over every
 > recorded run), not severity-weighted per-run recall on this table's corpus;
 > **the two are never differenced.** And the ordering does not change: the DAG
@@ -77,7 +86,9 @@ the single-actor configuration did.
    uncalibrated 0.55 threshold; see the correction box above.) The conclusion is
    unchanged: this measures how far a critique agent is from useful, not that it
    is useful.
-3. The agent still matches **fewer units in absolute count** (19 vs 21).
+3. The agent still matches **fewer units in absolute count** — 19 ± 2 vs 21 ± 3
+   at the uncalibrated threshold, 50 ± 5 vs 60 ± 6 at the near-calibrated 0.45.
+   Recalibration widens the DAG's lead; it does not close it.
 4. **4–6 of 8 triaged concerns are never dispatched** — coverage is partial by
    construction, and recorded as such.
 

@@ -209,6 +209,7 @@ def test_the_config_hash_identifies_both_systems():
         dry_run=False,
         tokenizer="tiktoken:cl100k_base",
         dag_hash=h2ho.DAG_CONFIG_HASH,
+        cos_threshold=0.44,
         identity={"noesis_git_sha": "abc"},
     )
     base = h2ho.build_run_config(orch_config=OrchestratorConfig(), **kwargs)
@@ -227,6 +228,39 @@ def test_the_config_hash_identifies_both_systems():
         orch_config=OrchestratorConfig(), **{**kwargs, "dag_hash": "0000000000000000"}
     )
     assert other_dag.config_hash != base.config_hash
+
+
+def test_the_matcher_threshold_is_in_the_config_hash():
+    """The defect the recorded row has: ``thresholds={}``.
+
+    ``f4c9c868e2651611`` carries no cosine threshold, so its 0.55 headline and
+    its 0.45 sensitivity (HEADTOHEAD_ORCHESTRATED.md Sec.5) are indistinguishable
+    by hash -- 19 units and 50 units under one identifier. A property, not a
+    pinned integer: any two thresholds must separate, and the value must be
+    legible in the row rather than only in the notes prose.
+    """
+    from harness.orchestrator import OrchestratorConfig
+
+    kwargs = dict(
+        model_name="gpt-5.2",
+        snapshot_id=h2ho.EXPECTED_LABEL_SNAPSHOT,
+        bundle_id="b",
+        replicates=4,
+        dry_run=False,
+        tokenizer="tiktoken:cl100k_base",
+        dag_hash=h2ho.DAG_CONFIG_HASH,
+        identity={"noesis_git_sha": "abc"},
+        orch_config=OrchestratorConfig(),
+    )
+    calibrated = h2ho.build_run_config(cos_threshold=0.44, **kwargs)
+    legacy = h2ho.build_run_config(cos_threshold=0.55, **kwargs)
+
+    assert calibrated.thresholds["match_cos"] == 0.44
+    assert legacy.thresholds["match_cos"] == 0.55
+    assert calibrated.config_hash != legacy.config_hash, (
+        "a recall number scored at 0.44 must not share a config hash with one "
+        "scored at 0.55 -- differencing them is the error this guards"
+    )
 
 
 # ---------------------------------------------------------------------------

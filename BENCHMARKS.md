@@ -663,6 +663,15 @@ Stated plainly, with the reason.
    > measurement did.** Bands are `ceil(10%)` of the count and come from the
    > confirmation judge's disagreement with *itself* (κ(judge, judge) =
    > 0.75–0.85 against κ(judge, hand) = 0.647), not from sampling error.
+   >
+   > The **orchestrated** arm is not in that re-baseline and cannot be: its
+   > finding texts were never persisted. Its own recorded sensitivity at the
+   > near-calibrated **0.45** reads **50 ± 5 of 212** against the DAG's
+   > **60 ± 6**, up from **19 ± 2** against **21 ± 3** at 0.55 — the ordering does
+   > not change and the DAG's lead widens from 2 units to 10. No figure at 0.44,
+   > and no count against the addressable 76 at any threshold, because that row
+   > recorded how many units it matched and not which
+   > (`HEADTOHEAD_ORCHESTRATED.md` §5.1).
 
 3. **Whether the residual 19-of-30 exhaustion is fixable by allocation rather
    than by funding.** §4.6: the fix is size-aware allocation and it needs
