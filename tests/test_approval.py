@@ -40,11 +40,15 @@ from harness.approval import (
 from harness.model import CallableModel, ModelResponse, ScriptedModel, ToolCall
 from harness.persistence import AlreadyResolved, EffectUncertain, RunStatus, RunStore
 from harness.ports import ArtifactRef, ToolError
+from harness.tools.artifacts import NAME as WRITE
 from harness.trace import TerminationReason
 
 REPO = Path(__file__).resolve().parents[1]
 
-WRITE = "write_review_artifact"
+#: The stub below stands in for the real ``artifact.write`` and borrows its
+#: name, so these tests exercise the *default* gated set rather than a set
+#: invented here. A gate whose configured name matches no real tool gates
+#: nothing while every test still passes.
 READ = "list_sections"
 
 
@@ -216,6 +220,15 @@ def test_the_pause_carries_the_pre_pause_trace(store, sink):
     assert len(result.trace.steps) == 2
     assert result.trace.steps[0].tool_calls[0].name == READ
     assert store.load("r1").prior.steps[0].tool_calls[0].name == READ
+
+
+def test_the_default_gated_set_names_the_real_side_effecting_tool():
+    """The gate must be armed against the tool that actually exists."""
+    from harness.approval import DEFAULT_GATED_TOOLS
+    from harness.tools.artifacts import SPEC
+
+    assert SPEC.name in DEFAULT_GATED_TOOLS
+    assert GateConfig().gated_tools == DEFAULT_GATED_TOOLS
 
 
 def test_ungated_tools_are_untouched_by_the_gate(store, sink):

@@ -76,6 +76,7 @@ from harness.persistence import (
     TraceFragment,
 )
 from harness.ports import ToolError
+from harness.tools.artifacts import NAME as WRITE_ARTIFACT
 from harness.trace import BindEvent, RunTrace, StepRecord
 
 __all__ = [
@@ -90,7 +91,11 @@ __all__ = [
     "run_gated_to_completion",
 ]
 
-DEFAULT_GATED_TOOLS = frozenset({"write_review_artifact"})
+#: The default gated set is the *actual* name of the one side-effecting tool,
+#: imported rather than spelled out. A gate configured with a name no tool has
+#: fails open silently -- it gates nothing, every test still passes, and the
+#: mistake is invisible until a write nobody approved is already in the store.
+DEFAULT_GATED_TOOLS = frozenset({WRITE_ARTIFACT})
 
 
 # ---------------------------------------------------------------------------
