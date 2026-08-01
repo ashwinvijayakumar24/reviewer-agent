@@ -151,13 +151,25 @@ def test_comparability_document_exists_and_covers_every_port():
 
 
 def test_assert_local_only_rejects_production():
-    """The one safety property with no override. Cheap to assert, fatal to lose."""
+    """The one safety property with no override. Cheap to assert, fatal to lose.
+
+    The rejected hosts are placeholders on purpose. An earlier version pinned
+    the real production project ref, which is a strange thing for a test whose
+    entire job is to keep production out of reach -- and a stranger thing to
+    publish. The property under test is "not loopback is refused", and that is
+    exactly as well tested by a hostname that belongs to nobody.
+    """
     from adapters.noesis.runtime import assert_local_only
 
     assert_local_only("http://127.0.0.1:54321")
     assert_local_only("http://localhost:54321")
-    with pytest.raises(NoesisUnavailable, match="not.*loopback"):
-        assert_local_only("https://ufnaadgdrraqnatvgarq.supabase.co")
+    for remote in (
+        "https://examplerefexampleref.supabase.co",
+        "https://db.example.com:5432",
+        "https://10.0.0.7:54321",  # private range, still not loopback
+    ):
+        with pytest.raises(NoesisUnavailable, match="not.*loopback"):
+            assert_local_only(remote)
 
 
 def test_package_exposes_ports_lazily():
