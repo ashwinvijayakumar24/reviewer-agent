@@ -664,6 +664,7 @@ class Worker:
         descriptions: str = "v2",
         counter: TokenCounter | None = None,
         config: LoopConfig | None = None,
+        artifact_tool: Any | None = None,
     ) -> None:
         self.domain = domain
         self.draft_id = draft_id
@@ -671,6 +672,19 @@ class Worker:
         self.descriptions = descriptions
         self.counter = counter or TokenCounter()
         self.config = config
+        #: The one side-effecting tool, or ``None``. Default ``None``, and the
+        #: default is the claim: Phase A and Phase B build this worker without
+        #: touching this parameter, so their catalogue stays the five read-only
+        #: tools and "the agent could not act" remains a fact about the object
+        #: graph rather than an observation about its behaviour. ``Toolbox``
+        #: already accepts and routes one (``registry.Toolbox(artifact_tool=)``);
+        #: what was missing was any way for a caller to reach it, because the
+        #: worker builds its toolbox internally. This is that seam and nothing
+        #: more -- no policy, no actor, no store is constructed here. A caller
+        #: that wants a write capability builds the bound tool itself, which
+        #: keeps ``ArtifactWriteTool``'s required-policy argument the only way
+        #: one can exist.
+        self.artifact_tool = artifact_tool
         self._manuscript_tokens: int | None = None
         self._section_tokens: dict[str, int] = {}
 
@@ -695,6 +709,7 @@ class Worker:
                 self.draft_id,
                 descriptions=self.descriptions,
                 counter=self.counter,
+                artifact_tool=self.artifact_tool,
             ),
             scope,
         )
