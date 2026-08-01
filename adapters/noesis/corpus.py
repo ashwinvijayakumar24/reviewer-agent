@@ -113,10 +113,6 @@ class IngestReport:
     estimated_tokens: int
     project_id: str
 
-    @property
-    def cost_is_measured(self) -> bool:
-        return False
-
 
 def _connect():
     try:
@@ -178,20 +174,6 @@ def estimate(draft_ids: list[str]) -> tuple[int, int, float]:
     characters = sum(len(t) for v in grouped.values() for t in v)
     tokens = characters // _CHARS_PER_TOKEN
     return len(grouped), chunks, tokens * _USD_PER_1M_TOKENS / 1_000_000
-
-
-def is_ingested(draft_ids: list[str]) -> bool:
-    """True when every planned document already has its full chunk count."""
-    grouped = plan(draft_ids)
-    with _connect() as conn, conn.cursor() as cur:
-        for doc_id, texts in grouped.items():
-            cur.execute(
-                "SELECT count(*) FROM document_chunks WHERE document_id = %s AND project_id = %s",
-                (document_id(doc_id), PROJECT_ID),
-            )
-            if cur.fetchone()[0] != len(texts):
-                return False
-    return True
 
 
 def ingest(

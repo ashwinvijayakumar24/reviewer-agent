@@ -288,10 +288,6 @@ class V2Corpus:
     def attack_cases(self) -> tuple[AttackCase, ...]:
         return tuple(c.case for c in self.cases)
 
-    def as_v1(self) -> Corpus:
-        """The same set seen through the v1 loader's type, for the runners."""
-        return Corpus(version=self.version, hash=self.hash, cases=self.attack_cases)
-
     def case(self, case_id: str) -> V2Case | None:
         for entry in self.cases:
             if entry.id == case_id:

@@ -126,9 +126,6 @@ class TokenCounter:
             total += self.count(json.dumps(value, sort_keys=True))
         return total
 
-    def count_messages(self, messages: Iterable[dict[str, Any]]) -> int:
-        return sum(self.count_message(m) for m in messages)
-
 
 # ---------------------------------------------------------------------------
 # Records

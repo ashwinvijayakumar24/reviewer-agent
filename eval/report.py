@@ -489,12 +489,6 @@ class Board:
                 out.append(metric)
         return out
 
-    def metric_names(self, config_hash: str) -> list[str]:
-        names: set[str] = set()
-        for record in self.group(config_hash):
-            names.update(m.name for m in record.metrics)
-        return sorted(names)
-
 
 # ---------------------------------------------------------------------------
 # Rendering

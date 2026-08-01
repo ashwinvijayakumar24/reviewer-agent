@@ -108,10 +108,6 @@ class RunProfile:
     peak_input_tokens: int
     compactions: int
 
-    @property
-    def repeated_at_all(self) -> bool:
-        return self.max_identical_streak >= 2
-
 
 def _arm_of(run_id: str) -> str:
     """Arm name from the run id `run_benchmarks` writes: `<arm>-<draft>-r<i>-<h>`."""

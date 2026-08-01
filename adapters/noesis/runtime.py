@@ -325,12 +325,3 @@ def noesis_module(dotted: str) -> ModuleType:
             f"{paths().backend}: {exc}. Install its requirements "
             f"(pip install -r services/backend/requirements.txt)."
         ) from exc
-
-
-def openai_key_present() -> bool:
-    """Whether an embedding or judge call could be made at all. Never raises."""
-    try:
-        configure()
-    except NoesisUnavailable:
-        return False
-    return bool(os.environ.get("OPENAI_API_KEY"))
