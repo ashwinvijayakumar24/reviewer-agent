@@ -838,3 +838,65 @@ def test_the_adapter_carries_the_quote_across_the_seam():
 
     folded = ScopedWorkerAdapter.translate(plan.assignments[0], result)
     assert tuple(f.quote for f in folded.findings) == quotes
+
+
+# ---------------------------------------------------------------------------
+# The step pool, against what a worker measurably needs
+# ---------------------------------------------------------------------------
+
+
+def test_the_default_step_pool_funds_a_full_slate_above_the_read_requirement():
+    """The pool is a measurement, not a taste, and this pins it to the number.
+
+    Measured on the real ``gpt-5.2`` path (``docs/WORKER_YIELD.md``, n = 6
+    orchestrations / 30 workers per arm): a worker needs one step to list, one
+    per batch of pages it reads, and one to write. Under the previous pool of
+    24 that came to 4.8 steps a worker against a median 9-page scope, and 29 of
+    30 workers were cut off by ``STEP_BUDGET`` before writing anything at all --
+    not a thin result, *no* result, because the step the loop takes away is the
+    one that would have produced the text.
+
+    Six is the smallest allowance under which any worker in that measurement
+    finished. Asserted at ``max_workers``, which is the worst case for the
+    split, so a future pool change that funds a full slate below the point of
+    being able to finish fails here rather than in a benchmark three weeks
+    later.
+    """
+    cfg = OrchestratorConfig()
+    floor = cfg.total_worker_steps // cfg.max_workers
+    assert floor >= 6, (
+        f"a full slate of {cfg.max_workers} workers is funded at {floor} steps each; "
+        "the measured requirement is list + read + write, >= 6 on this corpus"
+    )
+
+
+def test_step_allocation_is_blind_to_scope_size():
+    """A known defect, asserted so that fixing it is visible.
+
+    Budget is split by concern *priority* and never looks at how much text the
+    scope contains, so two workers with the same priority and wildly different
+    scopes are funded identically. That is why the same concerns came back empty
+    on every manuscript in the yield measurement: the concern whose rule
+    keywords select ABSTRACT and CONCLUSION gets the smallest budget and the
+    only scope that fits inside it.
+
+    The fix needs per-section sizes on ``ManuscriptProfile`` -- the orchestrator
+    is forbidden from reading manuscript text and ``StubDraft`` above enforces
+    it -- so it is out of scope here. When that lands, this test should flip to
+    asserting the opposite and its docstring should go with it.
+    """
+    p = profile("lopsided", ["ABSTRACT", "1 METHOD", "2 EXPERIMENTS", "REFERENCES"], 20_000)
+    equal_priority = (
+        Concern("short_scope", "one short section", 0.7, ("ABSTRACT",)),
+        Concern("long_scope", "two long sections", 0.7, ("1 METHOD", "2 EXPERIMENTS")),
+    )
+    orch = orchestrator(p)
+    orch.triage = lambda draft_id: (  # type: ignore[assignment]
+        TriageResult(profile=p, concerns=equal_priority),
+        [],
+    )
+    steps = {a.concern.label: a.budget.max_steps for a in orch.plan(p.draft_id).assignments}
+    assert steps["short_scope"] == steps["long_scope"], (
+        "allocation has become scope-aware; update docs/WORKER_YIELD.md and "
+        f"invert this assertion. Got {steps}."
+    )

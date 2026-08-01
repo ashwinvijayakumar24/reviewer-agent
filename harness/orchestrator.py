@@ -675,18 +675,44 @@ class OrchestratorConfig:
     or more sections, rather than true by luck of how triage happened to
     resolve."""
 
-    total_worker_steps: int = 24
-    total_worker_tokens: int = 48_000
+    total_worker_steps: int = 40
+    total_worker_tokens: int = 80_000
     """The pool split across all workers. Fixed at the orchestration level so
     that "N workers" is never a way to multiply the bill: adding a worker
     divides the same pool, which is also why worker count has to be a real
-    decision rather than a maximum."""
+    decision rather than a maximum.
+
+    Was 24/48_000, and that was too small to buy anything. Measured on the real
+    ``gpt-5.2`` path, 3 fixture manuscripts × 2 replicates (n = 6
+    orchestrations, n = 30 workers per arm): at 24 steps, **29 of 30 workers
+    terminated on ``STEP_BUDGET`` having produced no output at all** — they
+    spent every step paging through their scope and were cut off before the
+    turn in which they would have written a finding. Steps used equalled steps
+    allocated for 30 of 30. At 40, producers went 1/30 → 11/30, findings 5 →
+    77, and cost per finding $0.0993 → $0.0123. The worker prompt is unchanged
+    between the two arms and the quote fabrication rate is indistinguishable
+    (0.0658, n = 76, against the 0.0476, n = 21 baseline; Fisher two-sided
+    p = 1.0).
+
+    40 is the measured floor and not a ceiling: 60 raised producers to 23/30,
+    but on a quote population that had shifted from abstract prose into
+    LaTeX-heavy derivations the unverified rate rose to 0.1399 (n = 143), which
+    is not a difference this ``n`` can attribute. See ``docs/WORKER_YIELD.md``
+    for both arms and for why the real fix is to allocate steps by scope size
+    rather than by priority — this pool is blind to how much text a worker was
+    given, so raising it over-funds the short scopes to bring the medium ones
+    over the line and still cannot fund the longest."""
 
     min_worker_steps: int = 3
     """Read a section, ground a quote, report. Under three steps a worker cannot
     produce an anchored finding, so a fourth worker funded below the floor is
     strictly worse than three funded above it — which is why the floor also caps
-    worker count."""
+    worker count.
+
+    Note that three is a floor on *arithmetic*, not an adequate allowance: the
+    measurement above found a worker needs ``ceil(pages / parallel_tool_width)
+    + 2`` steps, which is 4–10 on this corpus. The floor stops a worker being
+    funded at zero; it does not promise one funded at the floor can finish."""
 
     min_worker_tokens: int = 4_000
 
