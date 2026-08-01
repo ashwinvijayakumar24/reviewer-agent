@@ -172,6 +172,15 @@ class _Line:
     size: float
     first_in_block: bool
     text: str
+    label: str = ""
+    """Leading section numbering ("3", "A", "IV"), split off from ``text``.
+
+    Recorded at the point the two halves are glued back together rather than
+    recovered later with a regex, because at that point it is *known* rather
+    than guessed: the label arrived as its own line. A regex over the finished
+    title cannot tell the appendix marker in "A REVIEW OF PINNS" from the
+    article in "A Review of PINNs".
+    """
 
 
 def _read_lines(pdf: Path) -> list[_Line]:
@@ -203,11 +212,16 @@ def _read_lines(pdf: Path) -> list[_Line]:
 
 
 def _merge_numbered_headings(lines: list[_Line]) -> list[_Line]:
-    """Glue "3" + "GENERALIZATION-IMPROVING MODEL" back into one heading.
+    """Rejoin "3" + "GENERALIZATION-IMPROVING MODEL" into one heading line.
 
     The two halves are separate lines of one block at the same font size, and
-    the number is the block's first line, so the merged heading inherits the
-    number's ``first_in_block`` and stays eligible.
+    the label is the block's first line, so the merged heading inherits the
+    label's ``first_in_block`` and stays eligible.
+
+    The label is kept in ``_Line.label`` and deliberately *not* concatenated
+    into the text. That is what makes the bundled titles bare
+    ("INTRODUCTION") -- which is what GROBID emits, and therefore what
+    ``get_section`` has to resolve identically under both adapters.
     """
     out: list[_Line] = []
     skip = False
@@ -227,7 +241,8 @@ def _merge_numbered_headings(lines: list[_Line]) -> list[_Line]:
                     line.page,
                     line.size,
                     line.first_in_block,
-                    f"{line.text.rstrip('.')} {following.text}",
+                    following.text,
+                    line.text.rstrip("."),
                 )
             )
             skip = True
@@ -310,7 +325,7 @@ def _extract_sections(pdf: Path) -> tuple[str, list[dict[str, str]]]:
                 continue  # the paper title itself, not a section heading
             if current is not None:
                 sections.append(_finish(current))
-            current = {"title": line.text, "parts": []}
+            current = {"title": line.text, "label": line.label, "parts": []}
             continue
         if current is not None:
             current["parts"].append(line.text)
@@ -324,7 +339,7 @@ def _extract_sections(pdf: Path) -> tuple[str, list[dict[str, str]]]:
     sections = [s for s in sections if len(s["text"]) >= 200]
     if not sections:
         raise BuildError(f"{pdf.name}: heading heuristic found no sections")
-    return title, _dedupe_titles(_mark_appendices(sections))
+    return title, _mark_appendices(sections)
 
 
 def _mark_appendices(sections: list[dict[str, str]]) -> list[dict[str, str]]:
@@ -346,26 +361,38 @@ def _mark_appendices(sections: list[dict[str, str]]) -> list[dict[str, str]]:
 
 
 def _finish(section: dict[str, Any]) -> dict[str, str]:
-    text = re.sub(r"[ \t]+", " ", " ".join(section["parts"])).strip()
-    return {"title": section["title"], "type": _classify(section["title"]), "text": text}
+    """Emit both the addressable title and the one printed in the PDF.
 
-
-def _dedupe_titles(sections: list[dict[str, str]]) -> list[dict[str, str]]:
-    """Section titles are the addressing scheme, so they must be unique.
-
-    ``DraftPort.get_section`` looks a section up by title. Two sections called
-    "Experiments" would make one of them unreachable, so a collision gets a
-    " (2)" suffix rather than being silently merged or dropped.
+    ``title`` is bare, matching what GROBID emits for the same paper, so a
+    cross-adapter comparison of tool-error and error-recovery rates is measuring
+    the agent rather than two heading conventions. ``raw_title`` keeps the
+    printed form ("3 GENERALIZATION-IMPROVING MODEL") so nothing is lost and a
+    section can still be found in the source PDF.
     """
-    seen: collections.Counter[str] = collections.Counter()
-    out: list[dict[str, str]] = []
-    for section in sections:
-        key = section["title"].lower()
-        seen[key] += 1
-        if seen[key] > 1:
-            section = {**section, "title": f"{section['title']} ({seen[key]})"}
-        out.append(section)
-    return out
+    text = re.sub(r"[ \t]+", " ", " ".join(section["parts"])).strip()
+    label = section.get("label") or ""
+    title = section["title"]
+    return {
+        "title": title,
+        "raw_title": f"{label} {title}".strip() if label else title,
+        "type": _classify(title),
+        "text": text,
+    }
+
+
+def _duplicate_titles(sections: list[dict[str, str]]) -> list[str]:
+    """Titles that appear more than once, for the build log.
+
+    Disambiguation itself lives in ``Manuscript.addressable_sections``, not
+    here, so that the Noesis-backed adapter -- whose GROBID output really does
+    contain repeated headings -- inherits the same handling instead of silently
+    losing a section to a dict collision. This function only reports, so a
+    regenerated bundle cannot introduce duplicates unnoticed.
+    """
+    counts: collections.Counter[str] = collections.Counter(
+        section["title"].casefold() for section in sections
+    )
+    return sorted(title for title, count in counts.items() if count > 1)
 
 
 # ---------------------------------------------------------------------------
@@ -485,6 +512,13 @@ def build(draft_ids: tuple[str, ...]) -> dict[str, Any]:
             "review_units": units,
             "reference_count": _count_references(sections),
         }
+        duplicates = _duplicate_titles(sections)
+        if duplicates:
+            print(
+                f"  note: {draft_id} repeats section title(s) "
+                f"{', '.join(duplicates)}; they are suffixed at load time by "
+                f"Manuscript.addressable_sections, not dropped."
+            )
         (FIXTURES_DIR / "manuscripts" / f"{draft_id}.json").write_text(
             json.dumps(manuscript, indent=1, ensure_ascii=False) + "\n"
         )
@@ -518,6 +552,10 @@ def build(draft_ids: tuple[str, ...]) -> dict[str, Any]:
                 "title": manuscript["title"],
                 "sections": len(sections),
                 "review_units": len(units),
+                "renamed_titles": sum(
+                    1 for section in sections if section["raw_title"] != section["title"]
+                ),
+                "duplicate_titles": duplicates,
                 "reference_docs": readable,
                 "unreadable_sources": unreadable,
                 "chunks": len(chunks),

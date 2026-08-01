@@ -9,6 +9,8 @@
    "title": "SIMULTANEOUS GENERATION AND IMPROVEMENT: A UNIFIED RL PARADIGM FOR FJSP OPTIMIZATION",
    "sections": 8,
    "review_units": 79,
+   "renamed_titles": 6,
+   "duplicate_titles": [],
    "reference_docs": 8,
    "unreadable_sources": [],
    "chunks": 512
@@ -18,6 +20,8 @@
    "title": "Neural Evolutionary Kernel Method: A Knowledge-Based Learning Architechture for Evolutionary PDEs",
    "sections": 12,
    "review_units": 72,
+   "renamed_titles": 10,
+   "duplicate_titles": [],
    "reference_docs": 8,
    "unreadable_sources": [],
    "chunks": 623
@@ -27,6 +31,8 @@
    "title": "Modelling Microbial Communities with Graph Neural Networks",
    "sections": 8,
    "review_units": 61,
+   "renamed_titles": 6,
+   "duplicate_titles": [],
    "reference_docs": 8,
    "unreadable_sources": [
     "friedman_2017_community_structure_follows_simple_assembly_rules_in_microbial_mic: FileDataError"

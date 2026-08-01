@@ -302,8 +302,11 @@ def test_draft_profile_reports_real_structure(parsed_draft):
     # GROBID returns references as structured records, not as a section.
     assert "REFERENCES" not in profile.section_titles
     assert profile.reference_count > 0
-    # Label leakage is not reproduced here. See D8.
-    assert profile.extra["review_unit_count"] == 0
+    # D8 is closed rather than merely not-reproduced: the leaking fields were
+    # removed from the shared FixtureDraft.profile, so neither adapter emits
+    # them and the two profiles no longer differ here at all.
+    assert "review_unit_count" not in profile.extra
+    assert "decision" not in profile.extra
 
 
 @requires_noesis

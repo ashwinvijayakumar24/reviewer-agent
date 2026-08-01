@@ -134,6 +134,25 @@ Consequences, all of them real:
   (`MSE`, `validation set`), run-in emphasis (`Dataset:`) and equation
   fragments. That branch was removed. The 28 bundled sections are the 28
   top-level sections; subsection structure is **absent**, not merely coarse.
+- **Titles are stored bare, with the numbering kept alongside.** `title` is
+  `"INTRODUCTION"`; `raw_title` is `"1 INTRODUCTION"`. **22 of the 28 sections
+  carried a label** and were normalized. This is a comparability fix, not
+  cosmetics: GROBID emits bare titles and `get_section` resolves by
+  exact-or-casefold, so numbered titles here would make the same model action
+  succeed under one adapter and raise `ToolError` under the other — landing
+  straight in the published Phase A tool-error rate, error-recovery rate and
+  steps-to-completion. The label is captured at the point the two heading lines
+  are rejoined, where it is *known*, rather than regexed off the finished title
+  afterwards, where it is not: appendix E of `kKRbAY4CXv` is genuinely titled
+  "A REVIEW OF PINNS", and a regex would have eaten the article.
+- **No duplicate titles in this bundle**, checked at build time and reported if
+  any appear. GROBID's output for `cXs5md5wAq` does contain one ("CAN WE
+  GENERALIZE", twice), so the handling lives in
+  `Manuscript.addressable_sections`, shared by both adapters: a repeated title
+  gets a `" (2)"`, `" (3)"` suffix in document order, `list_sections` shows the
+  disambiguated names, and `raw_title` keeps the original. Nothing is dropped
+  and nothing is merged — the alternative was one section becoming permanently
+  unreachable behind a dict collision, with no error ever raised to say so.
 - **Tuned on these three papers.** The thresholds were set by reading the
   candidate lists for exactly the manuscripts in the bundle. Assume it
   generalises poorly to another template.
@@ -189,7 +208,29 @@ because it spends nothing.
 Any accuracy figure computed against it is a figure about the harness, not about
 citation checking, and must not appear in a results table without that sentence.
 
-### 3.5 What is not in the bundle
+### 3.5 The labels are in the bundle, and must not reach the agent
+
+`fixtures/manuscripts/<id>.json` carries the review units on the same object the
+`DraftPort` reads, because the scorer needs them. That adjacency caused a real
+defect: the first version of `FixtureDraft.profile` reported
+`extra["review_unit_count"]` — the ground-truth finding count — and
+`extra["decision"]` — the ICLR accept/reject outcome — in the profile the agent
+reads before it has spent anything, and from which the Phase B orchestrator
+sizes its worker pool. **Any recall- or findings-shaped number measured on
+fixtures before this was removed is affected.** It was fixture-only; the
+Noesis-backed adapter never reproduced it.
+
+The rule now: a field may appear in `ManuscriptProfile` only if it is computable
+from `sections` alone. `tests/test_fixture_adapter.py` enforces that
+structurally — it rebuilds the profile from a label-stripped manuscript and
+requires the two to be identical — so the *next* label-derived field fails
+without anyone having to write a new assertion. A second test checks that no
+port return contains a review unit's wording.
+
+`venue` stays in `extra`: it is the submission target printed on the manuscript,
+not a judgment of it.
+
+### 3.6 What is not in the bundle
 
 No embeddings (BM25 needs none, and shipping vectors would tie the bundle to one
 embedding model). No `analysis`/`reviewer_panel_outputs` from Noesis's export

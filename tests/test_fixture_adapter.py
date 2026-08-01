@@ -66,6 +66,172 @@ def test_doc_ids_are_readable_stems_not_uuids(domain):
 
 
 # ---------------------------------------------------------------------------
+# Label containment -- a standing guard, not a one-off fix
+# ---------------------------------------------------------------------------
+#
+# The atomized human review units are the ground truth this project is scored
+# against, and they live on the same ``Manuscript`` object the ports read. Two
+# label-derived fields reached ``ManuscriptProfile`` in the first version of
+# this adapter: ``review_unit_count`` (the finding count) and ``decision`` (the
+# ICLR accept/reject outcome). The agent reads the profile before it has spent
+# anything and Phase B sizes its worker pool from it, so the leak biased
+# exactly the arm being measured. These tests are written to fail on the *next*
+# such field rather than on those two by name.
+
+
+def _label_stripped(manuscript):
+    """The same manuscript with every trace of the labels removed."""
+    import dataclasses
+
+    return dataclasses.replace(manuscript, review_units=(), decision="")
+
+
+def test_profile_is_computable_from_the_manuscript_alone(domain):
+    """The structural guard: strip the labels, and nothing may change.
+
+    Deliberately not ``assert "review_unit_count" not in extra``. That would
+    check the bug that was found; this checks the property that was violated,
+    so a newly added label-derived field fails without anyone having to
+    remember to write an assertion for it.
+    """
+    from adapters.fixture import load_manuscript
+    from adapters.fixture.draft import FixtureDraft
+
+    for draft in FIXTURE_DRAFT_IDS:
+        blinded = FixtureDraft.__new__(FixtureDraft)
+        blinded._manuscripts = {draft: _label_stripped(load_manuscript(draft))}
+        assert blinded.profile(draft) == domain.draft.profile(draft), (
+            f"{draft}: the profile changes when the labels are stripped, so it "
+            f"carries label-derived information"
+        )
+
+
+def test_no_port_return_leaks_label_text(domain, draft_id):
+    """Nor may any tool return carry a human review unit's wording."""
+    from adapters.fixture import load_manuscript
+
+    units = load_manuscript(draft_id).review_units
+    assert units, "this test is vacuous without labels to leak"
+    fingerprints = [unit.text[:60] for unit in units if len(unit.text) >= 60]
+    assert fingerprints
+
+    titles = domain.draft.list_sections(draft_id)
+    surfaces = [
+        str(domain.draft.profile(draft_id)),
+        " ".join(titles),
+        " ".join(domain.draft.get_section(draft_id, t, 1).text for t in titles),
+        " ".join(h.text for h in domain.search.search("limitations of the method", k=5)),
+        str(domain.citation.check("A claim.", domain.search.doc_ids[0])),
+    ]
+    for surface in surfaces:
+        for fingerprint in fingerprints:
+            assert fingerprint not in surface
+
+
+def test_labels_stay_reachable_off_the_port_surface(domain):
+    """The other side of the boundary, so the "fix" cannot be deleting them.
+
+    The scorer needs the review units. No ``Domain`` port may expose them.
+    """
+    from adapters.fixture import load_manuscript
+
+    assert load_manuscript(FIXTURE_DRAFT_IDS[0]).review_units
+    for port in (domain.search, domain.draft, domain.anchor, domain.citation):
+        assert not hasattr(port, "review_units")
+
+
+# ---------------------------------------------------------------------------
+# Section titles -- cross-adapter addressability
+# ---------------------------------------------------------------------------
+
+
+def test_titles_carry_no_section_numbering(domain):
+    """GROBID emits bare titles. So must the bundle, or resolution diverges.
+
+    ``get_section`` is exact-or-casefold, so "1 INTRODUCTION" here against
+    "INTRODUCTION" from GROBID would make the same model action succeed under
+    one adapter and raise ``ToolError`` under the other -- straight into the
+    published tool-error and error-recovery rates.
+    """
+    import re
+
+    from adapters.fixture import load_manuscript
+
+    for draft in FIXTURE_DRAFT_IDS:
+        for section in load_manuscript(draft).sections:
+            # Numeric and roman markers are unambiguous, so assert on them
+            # directly.
+            assert not re.match(r"^(\d+(\.\d+)*|[IVXL]+)\.?\s+\S", section.title), (
+                f"{draft}: {section.title!r} still carries section numbering"
+            )
+            # A single leading capital is *not* decidable by regex: appendix E
+            # of kKRbAY4CXv is genuinely titled "A REVIEW OF PINNS", where the
+            # "A" is an article. That is why build_fixtures.py records the label
+            # at the point the two heading lines are rejoined, where it is known
+            # rather than guessed. The check that actually holds is that the
+            # stripped prefix is exactly what the PDF printed and nothing more.
+            assert section.raw_title.endswith(section.title)
+            prefix = section.raw_title[: -len(section.title)].strip()
+            assert prefix == "" or re.fullmatch(r"(\d+(\.\d+)*|[A-Z]|[IVXL]+)\.?", prefix), (
+                f"{draft}: {prefix!r} was stripped from {section.title!r} and is "
+                f"not a section label"
+            )
+
+
+def test_raw_title_preserves_what_the_pdf_printed(domain):
+    """Normalising must not lose the printed form."""
+    from adapters.fixture import load_manuscript
+
+    renamed = 0
+    for draft in FIXTURE_DRAFT_IDS:
+        for section in load_manuscript(draft).sections:
+            assert section.raw_title
+            assert section.raw_title.endswith(section.title)
+            renamed += section.raw_title != section.title
+    assert renamed == 22, "22 of the 28 bundled sections carried numbering"
+
+
+def test_every_section_is_individually_addressable(domain):
+    """A repeated title must not make one section unreachable.
+
+    GROBID produces exactly this on ``cXs5md5wAq`` ("CAN WE GENERALIZE" twice).
+    ``Manuscript.addressable_sections`` suffixes repeats rather than letting the
+    dict silently drop one, and it lives on the shared type so both adapters
+    inherit the behaviour.
+    """
+    for draft in FIXTURE_DRAFT_IDS:
+        titles = domain.draft.list_sections(draft)
+        assert len(titles) == len(set(titles))
+        assert len(titles) == len(domain.draft.profile(draft).section_titles)
+        for title in titles:
+            assert domain.draft.get_section(draft, title, 1).title == title
+
+
+def test_duplicate_titles_are_suffixed_not_dropped():
+    """The decision, pinned on synthetic input the bundle does not contain."""
+    from adapters.fixture.bundle import Manuscript, Section
+
+    manuscript = Manuscript(
+        draft_id="synthetic",
+        title="t",
+        venue="",
+        decision="",
+        reference_count=0,
+        sections=(
+            Section("CAN WE GENERALIZE", "results", "first body"),
+            Section("CAN WE GENERALIZE", "results", "second body"),
+        ),
+        review_units=(),
+    )
+    titles = [s.title for s in manuscript.addressable_sections]
+    assert titles == ["CAN WE GENERALIZE", "CAN WE GENERALIZE (2)"]
+    assert manuscript.section_by_title["CAN WE GENERALIZE"].text == "first body"
+    assert manuscript.section_by_title["CAN WE GENERALIZE (2)"].text == "second body"
+    # The original is still recoverable, so a suffixed section can be traced.
+    assert all(s.raw_title == "CAN WE GENERALIZE" for s in manuscript.addressable_sections)
+
+
+# ---------------------------------------------------------------------------
 # Search
 # ---------------------------------------------------------------------------
 
@@ -203,7 +369,7 @@ def test_unknown_draft_is_not_retryable(domain):
 # ---------------------------------------------------------------------------
 
 
-SAMPLE_SECTION = "1 INTRODUCTION"
+SAMPLE_SECTION = "INTRODUCTION"
 
 
 def _sample_quote(domain, draft_id, length: int = 140) -> str:

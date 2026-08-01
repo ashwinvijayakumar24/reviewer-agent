@@ -38,12 +38,40 @@ class FixtureDraft:
     # -- DraftPort ---------------------------------------------------------
 
     def profile(self, draft_id: str) -> ManuscriptProfile:
+        """Structural triage, derived from the manuscript and nothing else.
+
+        **No field here may depend on the labels.** ``Manuscript`` carries the
+        atomized human review units on the same object, and two label-derived
+        fields leaked into this profile in the first version:
+
+        - ``extra["review_unit_count"]`` -- literally the ground-truth finding
+          count, so a fixture-backed agent could read how many concerns to look
+          for before it had found any;
+        - ``extra["decision"]`` -- the ICLR accept/reject outcome, which is the
+          reviewers' verdict on the manuscript this agent is being asked to
+          judge independently.
+
+        Phase B decides its worker count from this profile and the agent reads
+        it before spending anything, so both biased exactly the arm the
+        benchmark measures most. Every recall- and findings-shaped number
+        measured on fixtures before this was removed is affected.
+
+        The rule that replaces the ad-hoc field list: something belongs here
+        only if it is computable from ``sections`` alone. That is enforced
+        structurally in ``tests/test_fixture_adapter.py`` by rebuilding the
+        profile from a label-stripped manuscript and requiring it to be
+        identical -- a standing guard, because this class of leak recurs.
+
+        ``venue`` stays. It is the submission target, not a judgment: it is on
+        the manuscript's own front matter and every reviewer knows it.
+        """
         manuscript = self._manuscript(draft_id)
-        characters = sum(len(section.text) for section in manuscript.sections)
+        sections = manuscript.addressable_sections
+        characters = sum(len(section.text) for section in sections)
         return ManuscriptProfile(
             draft_id=manuscript.draft_id,
             title=manuscript.title,
-            section_titles=[section.title for section in manuscript.sections],
+            section_titles=[section.title for section in sections],
             total_tokens=characters // CHARS_PER_TOKEN,
             # Figure and table *text* survives PDF extraction; the images do
             # not. So these say "the manuscript refers to figures", which is
@@ -54,14 +82,14 @@ class FixtureDraft:
             reference_count=manuscript.reference_count,
             extra={
                 "venue": manuscript.venue,
-                "decision": manuscript.decision,
-                "section_count": len(manuscript.sections),
-                "review_unit_count": len(manuscript.review_units),
+                "section_count": len(sections),
             },
         )
 
     def list_sections(self, draft_id: str) -> list[str]:
-        return [section.title for section in self._manuscript(draft_id).sections]
+        return [
+            section.title for section in self._manuscript(draft_id).addressable_sections
+        ]
 
     def get_section(self, draft_id: str, title: str, page: int = 1) -> SectionPage:
         manuscript = self._manuscript(draft_id)

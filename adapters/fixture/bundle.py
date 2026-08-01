@@ -46,9 +46,31 @@ class FixtureDataError(RuntimeError):
 
 @dataclass(frozen=True)
 class Section:
+    """One manuscript section.
+
+    ``title`` is the *addressable* title, with any leading section numbering
+    stripped: "INTRODUCTION", not "1 INTRODUCTION". That is not cosmetic.
+    GROBID emits bare titles, the fixture PDFs carry numbered ones, and
+    ``get_section`` resolves by exact-or-casefold match -- so leaving the
+    numbering in meant a title that resolved under one adapter raised
+    ``ToolError`` under the other. That difference would land directly in the
+    published Phase A tool-error rate, error-recovery rate and
+    steps-to-completion, none of which are about the agent.
+
+    ``raw_title`` keeps the numbering so nothing is lost and a section can be
+    traced back to the PDF. It defaults to ``title``, and it is appended rather
+    than inserted because ``adapters/noesis`` constructs ``Section``
+    positionally with three arguments and that must stay valid.
+    """
+
     title: str
     type: str
     text: str
+    raw_title: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.raw_title:
+            object.__setattr__(self, "raw_title", self.title)
 
 
 @dataclass(frozen=True)
@@ -77,6 +99,41 @@ class Manuscript:
     review_units: tuple[ReviewUnit, ...]
 
     @functools.cached_property
+    def addressable_sections(self) -> tuple[Section, ...]:
+        """``sections``, with every title made unique. Use this, not ``sections``.
+
+        Titles are the addressing scheme, so two sections called "CAN WE
+        GENERALIZE" make one of them permanently unreachable -- ``get_section``
+        would resolve both to whichever won the dict, and no error would ever be
+        raised to say so. GROBID produces exactly this on ``cXs5md5wAq``.
+
+        The decision, taken here rather than in either adapter so both inherit
+        it: a repeated title gets a " (2)", " (3)" suffix in document order.
+        Nothing is dropped and nothing is merged, ``list_sections`` shows the
+        model the disambiguated names it must actually use, and the original is
+        still on ``raw_title``. The alternatives were both worse -- dropping
+        loses content silently, and merging invents a section the paper does not
+        have.
+        """
+        seen: dict[str, int] = {}
+        out: list[Section] = []
+        for section in self.sections:
+            key = section.title.casefold()
+            seen[key] = seen.get(key, 0) + 1
+            if seen[key] == 1:
+                out.append(section)
+                continue
+            out.append(
+                Section(
+                    title=f"{section.title} ({seen[key]})",
+                    type=section.type,
+                    text=section.text,
+                    raw_title=section.raw_title,
+                )
+            )
+        return tuple(out)
+
+    @functools.cached_property
     def full_text(self) -> str:
         """Whitespace-normalised concatenation, for the anchor check.
 
@@ -88,7 +145,7 @@ class Manuscript:
 
     @functools.cached_property
     def section_by_title(self) -> dict[str, Section]:
-        return {section.title: section for section in self.sections}
+        return {section.title: section for section in self.addressable_sections}
 
 
 def fixtures_dir() -> Path:
@@ -136,7 +193,13 @@ def load_manuscript(draft_id: str) -> Manuscript:
         decision=raw.get("decision", ""),
         reference_count=int(raw.get("reference_count", 0)),
         sections=tuple(
-            Section(s["title"], s.get("type", "other"), s["text"]) for s in raw["sections"]
+            Section(
+                s["title"],
+                s.get("type", "other"),
+                s["text"],
+                s.get("raw_title", ""),
+            )
+            for s in raw["sections"]
         ),
         review_units=tuple(
             ReviewUnit(u.get("reviewer", ""), u.get("kind", "weakness"), u["text"])

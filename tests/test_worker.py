@@ -46,8 +46,8 @@ from harness.worker import (
 )
 
 DRAFT_ID = "10eQ4Cfh8p"
-ASSIGNED = ("2 BACKGROUND", "3 GENERALIZATION-IMPROVING MODEL")
-FORBIDDEN = ("5 EXPERIMENT", "1 INTRODUCTION", "6 CONCLUSION AND DISCUSSION")
+ASSIGNED = ("BACKGROUND", "GENERALIZATION-IMPROVING MODEL")
+FORBIDDEN = ("EXPERIMENT", "INTRODUCTION", "CONCLUSION AND DISCUSSION")
 
 
 @pytest.fixture(scope="module")
@@ -139,8 +139,8 @@ def test_refusal_does_not_take_the_reader_down_for_the_run(domain, scope):
     """
     model = ScriptedModel(
         [
-            call("draft.get_section", title="5 EXPERIMENT", page=1),
-            call("draft.get_section", title="2 BACKGROUND", page=1),
+            call("draft.get_section", title="EXPERIMENT", page=1),
+            call("draft.get_section", title="BACKGROUND", page=1),
             says("FINDING: background cites no post-2020 work."),
         ]
     )
@@ -174,12 +174,12 @@ def test_scoped_toolbox_refuses_independently_of_the_loop(domain, scope):
 
     box = ScopedToolbox(Toolbox(domain, DRAFT_ID), scope)
     with pytest.raises(ToolError) as excinfo:
-        box.invoke(ToolCall("draft.get_section", {"title": "5 EXPERIMENT", "page": 1}))
+        box.invoke(ToolCall("draft.get_section", {"title": "EXPERIMENT", "page": 1}))
     assert "outside this worker's assignment" in str(excinfo.value)
     assert excinfo.value.retryable is True
     # And the in-scope call goes straight through, unmodified.
-    assert "3 GENERALIZATION-IMPROVING MODEL" in box.invoke(
-        ToolCall("draft.get_section", {"title": "3 GENERALIZATION-IMPROVING MODEL", "page": 1})
+    assert "GENERALIZATION-IMPROVING MODEL" in box.invoke(
+        ToolCall("draft.get_section", {"title": "GENERALIZATION-IMPROVING MODEL", "page": 1})
     )
 
 
@@ -199,7 +199,7 @@ def test_scope_naming_a_missing_section_fails_loudly(domain):
     with pytest.raises(ValueError) as excinfo:
         worker(domain, ScriptedModel([])).run(bogus, WorkerBudget())
     assert "7 FUTURE WORK" in str(excinfo.value)
-    assert "1 INTRODUCTION" in str(excinfo.value)
+    assert "INTRODUCTION" in str(excinfo.value)
 
 
 def test_empty_scope_is_rejected_at_construction():
@@ -238,9 +238,9 @@ def test_isolation_ratio_over_a_realistic_decomposition(domain):
     which is the property the DAG comparison rests on.
     """
     scopes = [
-        WorkerScope("w-1", "framing", ("ABSTRACT", "1 INTRODUCTION")),
-        WorkerScope("w-2", "method", ("2 BACKGROUND", "3 GENERALIZATION-IMPROVING MODEL")),
-        WorkerScope("w-3", "evidence", ("4 ALGORITHM AND TRAINING", "5 EXPERIMENT")),
+        WorkerScope("w-1", "framing", ("ABSTRACT", "INTRODUCTION")),
+        WorkerScope("w-2", "method", ("BACKGROUND", "GENERALIZATION-IMPROVING MODEL")),
+        WorkerScope("w-3", "evidence", ("ALGORITHM AND TRAINING", "EXPERIMENT")),
     ]
     w = worker(domain, ScriptedModel([says("NO FINDINGS")], on_exhausted="repeat"))
     givens = [w.run(s, WorkerBudget(max_steps=2)).context_tokens_given for s in scopes]
@@ -260,10 +260,10 @@ def test_reachable_tokens_are_the_ceiling_not_the_consumption(domain, scope):
     """``manuscript_reachable`` counts what the worker *could* read, because
     that is the quantity a DAG reviewer is handed unconditionally. A worker that
     read one page must still report the full reachable figure."""
-    model = ScriptedModel([call("draft.get_section", title="2 BACKGROUND", page=1), says("NO FINDINGS")])
+    model = ScriptedModel([call("draft.get_section", title="BACKGROUND", page=1), says("NO FINDINGS")])
     result = worker(domain, model).run(scope, WorkerBudget(max_steps=4))
     counter = TokenCounter()
-    one_page = counter.count(domain.draft.get_section(DRAFT_ID, "2 BACKGROUND", 1).text)
+    one_page = counter.count(domain.draft.get_section(DRAFT_ID, "BACKGROUND", 1).text)
     assert result.context_tokens_given.manuscript_reachable > one_page
 
 
@@ -275,7 +275,7 @@ def test_reachable_tokens_are_the_ceiling_not_the_consumption(domain, scope):
 def test_complete_worker(domain, scope):
     model = ScriptedModel(
         [
-            call("draft.get_section", title="2 BACKGROUND", page=1),
+            call("draft.get_section", title="BACKGROUND", page=1),
             says("FINDING: the background omits the closest prior method.\nDone."),
         ]
     )
@@ -310,7 +310,7 @@ def test_budget_exhaustion_with_nothing_to_show(domain, scope):
     pages = iter(range(1, 50))
 
     def keep_reading(messages, tools):
-        return call("draft.get_section", title="2 BACKGROUND", page=next(pages))
+        return call("draft.get_section", title="BACKGROUND", page=next(pages))
 
     result = worker(domain, CallableModel(keep_reading)).run(scope, WorkerBudget(max_steps=3))
     assert result.termination is TerminationReason.STEP_BUDGET
@@ -327,7 +327,7 @@ def test_budget_exhaustion_with_findings_is_partial_and_labelled(domain, scope):
 
     def read_and_note(messages, tools):
         page = next(pages)
-        response = call("draft.get_section", title="2 BACKGROUND", page=page)
+        response = call("draft.get_section", title="BACKGROUND", page=page)
         return dataclasses.replace(
             response, text=f"FINDING: page {page} asserts a bound it does not prove."
         )
@@ -426,7 +426,7 @@ def test_no_failure_path_returns_anything_synthesis_could_mistake_for_a_finding(
         WorkerStatus.BUDGET_EXHAUSTED: lambda: worker(
             domain,
             CallableModel(
-                lambda m, t: call("draft.get_section", title="2 BACKGROUND", page=next(pages))
+                lambda m, t: call("draft.get_section", title="BACKGROUND", page=next(pages))
             ),
         ).run(scope, WorkerBudget(max_steps=2)),
         WorkerStatus.TIMED_OUT: lambda: worker(domain, ScriptedModel([says("NO FINDINGS")])).run(
@@ -500,7 +500,7 @@ def test_worker_trace_is_a_real_run_trace_with_its_bind_events(domain, scope):
     result = worker(
         domain,
         CallableModel(
-            lambda m, t: call("draft.get_section", title="2 BACKGROUND", page=next(pages))
+            lambda m, t: call("draft.get_section", title="BACKGROUND", page=next(pages))
         ),
     ).run(scope, WorkerBudget(max_steps=3))
 
@@ -518,7 +518,7 @@ def test_out_of_scope_refusals_appear_in_the_trace(domain, scope):
     result = worker(
         domain,
         ScriptedModel(
-            [call("draft.get_section", title="5 EXPERIMENT", page=1), says("NO FINDINGS")]
+            [call("draft.get_section", title="EXPERIMENT", page=1), says("NO FINDINGS")]
         ),
     ).run(scope, WorkerBudget(max_steps=4))
     binds = result.trace.binds(BindKind.ERROR_RECOVERY)

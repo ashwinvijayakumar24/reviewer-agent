@@ -43,8 +43,13 @@ class FixtureAnchor:
             draft_id: load_manuscript(draft_id) for draft_id in draft_ids
         }
         # Per-section normalised text, so a hit can name where it was found.
+        # ``addressable_sections`` rather than ``sections``: the title reported
+        # in an ``AnchorResult`` is one the model will hand straight back to
+        # ``get_section``, so it has to be the resolvable one.
         self._sections: dict[str, list[tuple[str, str]]] = {
-            draft_id: [(s.title, normalise(s.text)) for s in manuscript.sections]
+            draft_id: [
+                (s.title, normalise(s.text)) for s in manuscript.addressable_sections
+            ]
             for draft_id, manuscript in self._manuscripts.items()
         }
 
