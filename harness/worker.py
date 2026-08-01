@@ -108,7 +108,7 @@ class WorkerScope:
     model may ignore; this is not.
 
     Matching is case-insensitive because the fixture titles are the PDF's own
-    shouting ("5 EXPERIMENT") and making an orchestrator reproduce capitalisation
+    shouting ("EXPERIMENT") and making an orchestrator reproduce capitalisation
     is a source of bugs with no information in it. It is not fuzzy: a scope of
     "Methods" does not silently open "3 METHOD", for the same reason the draft
     adapter refuses to -- a boundary that resolves loosely is a boundary that

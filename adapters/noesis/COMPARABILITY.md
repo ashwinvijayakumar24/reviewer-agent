@@ -67,7 +67,7 @@ Measured per manuscript, n=3.
 | D5 | `reference_count` | Regex over 4-digit years: 32 / 34 / 32 | Exact count of parsed records: 33 / 34 / 35 | Noesis's is correct. Small; matters only if anything triages on it. |
 | D6 | Spurious sections | Heuristic false positives are documented in `fixtures/PROVENANCE.md` §3.1 | GROBID emits its own: `".E do"` (203 chars), `"S"`, `"√"`, `"BaranwalClark2022"` | Both are wrong, differently. Costs the model wasted `get_section` calls on either arm; no clear direction. |
 | D7 | **Duplicate section titles** | Not observed | `cXs5md5wAq` has `"CAN WE GENERALIZE"` **twice** | `Manuscript.section_by_title` is a dict, so the second one is unreachable: it appears in `list_sections` but `get_section` always returns the first. A model that reads both is silently served the same text twice. Noesis-only failure mode; inflates apparent redundancy. |
-| D8 | `extra["review_unit_count"]` | The real count (79 / 72 / 61) | `0` | The fixture adapter reports how many human review units exist **in the profile the agent reads**. That is label leakage — small, but it tells a fixture-backed agent how many concerns to look for before it has found any. This adapter does not reproduce it. Direction: could *flatter* the fixture arm on recall-shaped metrics. |
+| D8 | `extra["review_unit_count"]`, `extra["decision"]` | absent | absent | **Closed, not a difference.** The fixture profile leaked the ground-truth finding count *and* the ICLR accept/reject decision into what the agent reads. Fixed in `0ee82d5`; neither adapter emits either field, and a standing guard rebuilds the profile from a label-stripped manuscript and requires it byte-identical, so a future leak fails without anyone remembering to assert on it. Direction while it existed: flattered the fixture arm on recall-shaped metrics. |
 | D9 | Structure source | PyMuPDF + font-size heuristic tuned on these three papers | GROBID full-text (or Docling under `PDF_PARSER=docling`) | Underlies D1–D7. Also: the Noesis parse costs ~53 s per manuscript on first use (n=1, cold, `10eQ4Cfh8p`) and is cached to disk thereafter; the fixture parse is free. Excluded from any latency figure unless the cache state is stated. |
 
 ---
@@ -120,4 +120,4 @@ In rough order of how badly each one breaks the comparison:
    that scales with manuscript length.
 4. **C3** — quote per-verdict citation cost as an upper bound on the DAG's.
 5. **A1** — report `NoesisAnchor.exempted` alongside any grounding rate.
-6. **D8** — note the fixture arm's profile leaks the label count.
+6. **D8** — closed. The fixture profile no longer leaks the label count or the accept/reject decision; measurements taken before `0ee82d5` are affected and are marked as such in `BENCHMARKS.md`.

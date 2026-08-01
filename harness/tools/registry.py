@@ -79,6 +79,21 @@ _SPECS: tuple[ToolSpec, ...] = (
 )
 
 
+def _artifact_tool_name() -> str:
+    """The one tool name that is routed rather than dispatched from ``_SPECS``.
+
+    Imported inside the function, not at module scope, on purpose. ``registry``
+    is the read-only tool layer and is imported by Phase A and Phase B, neither
+    of which can act; a module-level import of the side-effecting tool would
+    make every read-only run pull in the artifact store and the policy engine.
+    The dependency points the way it should: the side-effecting layer knows
+    about the registry, and the registry learns its name only when one is bound.
+    """
+    from harness.tools.artifacts import NAME
+
+    return NAME
+
+
 class Toolbox:
     """The five tools, bound to one ``Domain`` and one manuscript.
 
@@ -105,6 +120,7 @@ class Toolbox:
         descriptions: str = "v2",
         max_response_tokens: int = DEFAULT_MAX_RESPONSE_TOKENS,
         counter: TokenCounter | None = None,
+        artifact_tool: Any | None = None,
     ) -> None:
         if descriptions not in DESCRIPTION_VERSIONS:
             raise ValueError(
@@ -117,6 +133,11 @@ class Toolbox:
         self.descriptions = descriptions
         self.max_response_tokens = max_response_tokens
         self.counter = counter or TokenCounter()
+        # Default None, so Phase A and Phase B catalogues are byte-identical to
+        # what they were before side effects existed. "The agent could not act"
+        # stays a structural fact about those phases rather than a claim about
+        # its behaviour -- there is no tool to call, not a tool it declined.
+        self.artifact_tool = artifact_tool
         self._specs: dict[str, ToolSpec] = {spec.name: spec for spec in _SPECS}
 
     # -- ToolboxPort --------------------------------------------------------
@@ -129,10 +150,22 @@ class Toolbox:
         is set because the validator enforces it: a schema that permits what the
         dispatcher rejects trains the model into errors it was told were legal.
         """
-        return [self._schema(spec) for spec in _SPECS]
+        entries = [self._schema(spec) for spec in _SPECS]
+        if self.artifact_tool is not None:
+            entries.append(self.artifact_tool.catalogue_entry(self.descriptions))
+        return entries
 
     def invoke(self, call: ToolCall) -> Any:
         """Validate, dispatch, render, cap. Raises only ``ToolError``."""
+        # Routed rather than added to _SPECS. The five read-only handlers have
+        # the signature (domain, draft_id, **arguments) and this dispatcher
+        # holds all of that state. A side-effecting handler additionally needs
+        # an actor, a policy and a live findings source -- state that belongs to
+        # a bound instance, not to a module-level spec table. Flattening it into
+        # _SPECS would mean the dispatcher carrying an actor and a policy for
+        # every call, including the five that must never have one.
+        if self.artifact_tool is not None and call.name == _artifact_tool_name():
+            return self.artifact_tool.invoke(call)
         spec = self._resolve(call.name)
         arguments = self._validate(spec, call.arguments)
         result = spec.handler(self.domain, self.draft_id, **arguments)
