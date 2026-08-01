@@ -92,6 +92,7 @@ from eval.report import Metric, ResultSink, RunConfig, RunRecord, cost_from_usag
 __all__ = [
     "OpenAIModel",
     "bundle_fingerprint",
+    "orchestrator_identity",
     "load_fixture_labels",
     "SingleAgentRun",
     "SINGLE_AGENT_SYSTEM",
@@ -141,6 +142,31 @@ Do not summarise the paper. Do not rate it. Do not raise a problem you could not
 against text you actually read. If you read the manuscript and there is genuinely nothing \
 worth raising, reply with exactly:
 NO FINDINGS"""
+
+#: The matched-comparison prompt. Identical to :data:`SINGLE_AGENT_SYSTEM`
+#: except that it asks for the same optional ``QUOTE:`` line
+#: ``harness/worker.py`` asks for, in the same format and with the same
+#: "omit it rather than reconstruct it" instruction.
+#:
+#: It exists because the single-agent and orchestrated arms could not otherwise
+#: be compared. ``single_agent_v1`` never asks for a quote, so its findings are
+#: 0% quote-carrying and their fabrication rate is not measurable at all; the
+#: orchestrated findings are 98.7% quote-carrying with a measured unverified
+#: rate. Dividing dollars by each and taking a ratio would treat a checkable
+#: artifact and an uncheckable one as the same unit.
+PROMPT_VERSION_QUOTE = "single_agent_v2_quote"
+
+SINGLE_AGENT_SYSTEM_QUOTE = SINGLE_AGENT_SYSTEM.replace(
+    "FINDING: <one specific, checkable problem with this manuscript, in one sentence>",
+    """FINDING: <one specific, checkable problem with this manuscript, in one sentence>
+QUOTE: <the exact words from the manuscript that show it>
+
+The QUOTE line is optional and belongs on the line immediately after its FINDING. \
+Copy it verbatim from text you actually read -- a paraphrase, a reconstruction from \
+memory, or a string of common words is not a quote and will not ground anything. \
+Omit the QUOTE line entirely when you cannot copy one. A finding with no quote is \
+still a finding and is reported as such.""",
+)
 
 SINGLE_AGENT_TASK = (
     "Review the manuscript now. Start by finding out what sections it has, then read the "
@@ -708,6 +734,7 @@ class SingleAgentRun:
     context_ceiling: int | None
     descriptions: str
     broken_port: str | None = None
+    quote_pairs: tuple[tuple[str, str | None], ...] = ()
 
     @property
     def completed(self) -> bool:
@@ -740,6 +767,85 @@ def parse_findings(trace: RunTrace) -> tuple[str, ...]:
     return tuple(out)
 
 
+_QUOTE_PREFIX = "quote:"
+_QUOTE_WRAPPERS = (('"', '"'), ("'", "'"), ("\u201c", "\u201d"), ("\u2018", "\u2019"))
+
+
+def _unwrap_quote(quote: str) -> str:
+    """One matching pair of quotation marks, stripped. Mirrors ``worker._unwrap``."""
+    quote = quote.strip()
+    for opening, closing in _QUOTE_WRAPPERS:
+        if len(quote) >= 2 and quote.startswith(opening) and quote.endswith(closing):
+            return quote[1:-1].strip()
+    return quote
+
+
+def parse_findings_with_quotes(trace: RunTrace) -> list[tuple[str, str | None]]:
+    """``(finding, quote)`` pairs, using ``harness/worker.py``'s exact rule.
+
+    Deliberately a mirror and not an approximation: if the single-agent arm
+    parsed findings by a different rule than the orchestrated arm, the
+    comparison between them would be partly an artifact of two parsers. A
+    ``QUOTE:`` must be on the line immediately after its ``FINDING:``; any other
+    prose breaks the pair; a later restatement may fill in a missing quote but
+    never replaces one already recorded.
+    """
+    index_of: dict[str, int] = {}
+    out: list[list[Any]] = []
+    texts = [step.text for step in trace.steps]
+    if trace.final_text and (not texts or texts[-1] != trace.final_text):
+        texts.append(trace.final_text)
+    last = -1
+    for text in texts:
+        for line in (text or "").splitlines():
+            stripped = line.strip().lstrip("-*\u2022 ").strip()
+            folded = stripped.casefold()
+            if folded.startswith(_FINDING_PREFIX):
+                body = stripped[len(_FINDING_PREFIX) :].strip().rstrip("*").strip()
+                if not body:
+                    continue
+                if body in index_of:
+                    last = index_of[body]
+                    continue
+                index_of[body] = len(out)
+                last = len(out)
+                out.append([body, None])
+            elif folded.startswith(_QUOTE_PREFIX):
+                quote = _unwrap_quote(stripped[len(_QUOTE_PREFIX) :].strip())
+                if quote and last >= 0 and out[last][1] is None:
+                    out[last][1] = quote
+                last = -1
+            elif stripped:
+                last = -1
+    return [(text, quote) for text, quote in out]
+
+
+def verify_quotes(
+    domain: Domain, draft_id: str, pairs: Sequence[tuple[str, str | None]]
+) -> tuple[int, int]:
+    """``(quotes_offered, quotes_that_failed)`` via ``anchor.verify``.
+
+    The same external check ``harness/synthesis.py`` applies to worker findings,
+    applied to single-agent findings so the two fabrication rates are the same
+    measurement. A quote the checker cannot confirm is counted as unverified;
+    that is not the same as "invented" -- W1 found most failures on one
+    manuscript were the model re-rendering mathematics it had genuinely read --
+    and ``anchor.verify`` cannot tell the difference, so neither does this.
+    """
+    offered = 0
+    failed = 0
+    for _text, quote in pairs:
+        if not quote:
+            continue
+        offered += 1
+        try:
+            if not domain.anchor.verify(draft_id, quote).verified:
+                failed += 1
+        except ToolError:
+            failed += 1
+    return offered, failed
+
+
 def single_agent_run(
     *,
     model: Any,
@@ -752,6 +858,7 @@ def single_agent_run(
     per_run_usd: float = 0.60,
     broken_port: str | None = None,
     run_id: str | None = None,
+    system_prompt: str | None = None,
 ) -> SingleAgentRun:
     """Compose toolbox, context and loop, and run one review to termination.
 
@@ -761,7 +868,7 @@ def single_agent_run(
     counter = counter or TokenCounter()
     toolbox = Toolbox(domain, draft_id, descriptions=descriptions, counter=counter)
     manager = ContextManager(
-        SINGLE_AGENT_SYSTEM,
+        system_prompt or SINGLE_AGENT_SYSTEM,
         tool_schemas=toolbox.catalogue(),
         ceiling_tokens=context_ceiling,
         counter=counter,
@@ -780,6 +887,7 @@ def single_agent_run(
         draft_id=draft_id,
         trace=trace,
         findings=parse_findings(trace),
+        quote_pairs=tuple(parse_findings_with_quotes(trace)),
         catalogue_tokens=catalogue_token_report(toolbox)["_total"],
         compactions=manager.compaction_count,
         context_ceiling=context_ceiling,
@@ -1184,6 +1292,58 @@ def phase_a(session: Session) -> dict[str, list[SingleAgentRun]]:
 # ---------------------------------------------------------------------------
 
 
+def orchestrator_identity(config: Any) -> dict[str, Any]:
+    """Everything about the orchestrator that can move a Phase B number.
+
+    This exists because the omission it fixes was found the hard way. The Phase B
+    config hash carried the model, the adapter, the bundle, the labels and (after
+    ``4d9793f``) the worker prompt -- and **nothing at all about the
+    orchestrator**. So a ``total_worker_steps=24`` run and a
+    ``total_worker_steps=40`` run produced byte-identical config hashes while
+    measuring agents that differ by 8x in cost per finding. Two runs of different
+    configurations sharing a hash is the single failure ``eval/report.py`` is
+    built to prevent, and the Phase B row walked straight past it.
+
+    The whole dataclass is hashed rather than the two integers that happened to
+    change, for the same reason the worker prompt is hashed from the live module
+    rather than declared as a version string: the next knob to move will not be
+    one anybody remembered to enumerate here. ``max_scope_fraction``,
+    ``min_worker_steps`` and the triage caps all move yield too.
+
+    The two headline integers are *also* recorded as their own keys, so a human
+    reading a row can see the pool without reversing a digest. They are inside
+    the hash either way.
+    """
+    fields = {
+        name: getattr(config, name)
+        for name in (
+            "min_workers",
+            "max_workers",
+            "tokens_per_worker",
+            "max_scope_fraction",
+            "total_worker_steps",
+            "total_worker_tokens",
+            "min_worker_steps",
+            "min_worker_tokens",
+            "max_worker_retries",
+            "worker_max_usd",
+        )
+        if hasattr(config, name)
+    }
+    triage = getattr(config, "triage", None)
+    if triage is not None:
+        fields["triage_max_model_calls"] = getattr(triage, "max_model_calls", None)
+        fields["triage_max_concerns"] = getattr(triage, "max_concerns", None)
+    digest = hashlib.sha256(
+        json.dumps(fields, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()[:16]
+    return {
+        "orchestrator_config_id": digest,
+        "total_worker_steps": fields.get("total_worker_steps"),
+        "total_worker_tokens": fields.get("total_worker_tokens"),
+    }
+
+
 def _single_agent_baseline(
     session: Session, baseline: Sequence[SingleAgentRun]
 ) -> tuple[float, float, int, bool] | None:
@@ -1240,11 +1400,20 @@ def phase_b(session: Session, baseline: Sequence[SingleAgentRun]) -> dict[str, A
         ConcatSynthesis,
         EventKind,
         Orchestrator,
+        OrchestratorConfig,
         ScopedWorkerAdapter,
     )
     from harness.worker import Worker, manuscript_tokens
 
+    # Constructed once and passed explicitly rather than left to the default, so
+    # that the object hashed into the config row is provably the object that ran.
+    orch_config = OrchestratorConfig()
     print("\n== Phase B: orchestrated runs ==", flush=True)
+    print(
+        f"  orchestrator pool: {orch_config.total_worker_steps} steps / "
+        f"{orch_config.total_worker_tokens} tokens",
+        flush=True,
+    )
     out: dict[str, Any] = {"orchestrations": []}
     if not session.afford(2.50, "Phase B (orchestrated runs)"):
         return out
@@ -1264,6 +1433,7 @@ def phase_b(session: Session, baseline: Sequence[SingleAgentRun]) -> dict[str, A
             domain=session.domain,
             worker=ScopedWorkerAdapter(worker),
             synthesis=ConcatSynthesis(),
+            config=orch_config,
             model=session.model,
         )
         try:
@@ -1436,6 +1606,7 @@ def phase_b(session: Session, baseline: Sequence[SingleAgentRun]) -> dict[str, A
         arm="orchestrated",
         phase="B",
         worker_prompt_id=worker_prompt_id,
+        **orchestrator_identity(orch_config),
     )
     session.record("phase_b", f"orchestrated-n{len(rows)}", config, metrics, cost)
     out["orchestrations"] = rows
@@ -1446,6 +1617,270 @@ def phase_b(session: Session, baseline: Sequence[SingleAgentRun]) -> dict[str, A
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+
+
+
+# ---------------------------------------------------------------------------
+# The matched comparison
+# ---------------------------------------------------------------------------
+
+
+def phase_matched(session: Session) -> dict[str, Any]:
+    """Single agent vs orchestrated, made comparable on purpose.
+
+    The Phase B row and the Phase A single-agent row cannot be divided into each
+    other, and the reason is not fixable by arithmetic:
+
+    - **different denominators.** ``single_agent_v1`` never asks for a quote, so
+      its findings are 0% quote-carrying and have no measurable fabrication rate.
+      The orchestrated findings are ~99% quote-carrying with a measured one. One
+      is checkable and one is not, and $/finding treats them as the same unit.
+    - **different prompts**, ``single_agent_v1`` against the worker prompt.
+    - **different sessions**, so different prefix-cache warmth -- which section
+      3.8 of the write-up shows can invert a dollar ordering on its own.
+    - **different config hashes on several axes at once**, which is the case
+      ``eval/report.py`` deliberately makes hard to difference.
+
+    So this arm runs both sides **in one process, on the same manuscripts, with
+    the same quote-asking format and the same parser**, and reports the primary
+    comparison in *tokens* per finding because tokens are cache-invariant and
+    dollars are not. Both sides also get the same ``anchor.verify`` fabrication
+    check, so a yield advantage bought by inventing quotes cannot hide.
+
+    It does not remove every confound. The single agent is unscoped and the
+    workers are scoped; the two prompts still differ in the sentences that are
+    about scope. Those are properties of the thing being compared, not of the
+    measurement.
+    """
+    from harness.orchestrator import (
+        ConcatSynthesis,
+        Orchestrator,
+        OrchestratorConfig,
+        ScopedWorkerAdapter,
+    )
+    from harness.worker import Worker
+
+    print("\n== Matched: single agent vs orchestrated, same session ==", flush=True)
+    out: dict[str, Any] = {}
+    reps = max(1, session.replicates // 2)
+    if not session.afford(0.06 * len(session.drafts) * reps + 1.20, "matched comparison"):
+        return out
+
+    orch_config = OrchestratorConfig()
+
+    # -- single agent, quote-asking -----------------------------------------
+    runs: list[SingleAgentRun] = []
+    for draft_id in session.drafts:
+        for rep in range(reps):
+            try:
+                runs.append(
+                    single_agent_run(
+                        model=session.model,
+                        domain=session.domain,
+                        draft_id=draft_id,
+                        descriptions="v2",
+                        context_ceiling=AB_CEILING,
+                        max_steps=session.max_steps,
+                        counter=session.counter,
+                        system_prompt=SINGLE_AGENT_SYSTEM_QUOTE,
+                        run_id=f"matched-single-{draft_id}-r{rep}-{uuid.uuid4().hex[:6]}",
+                    )
+                )
+            except BudgetExceeded as exc:
+                session.not_measured.append(f"matched single-agent arm -- ceiling: {exc}")
+                break
+            r = runs[-1]
+            print(
+                f"  [matched/single] {draft_id} r{rep}: {len(r.quote_pairs)} finding(s), "
+                f"{sum(1 for _, q in r.quote_pairs if q)} quoted, "
+                f"${session.guard.spent_usd:.4f}",
+                flush=True,
+            )
+
+    single_pairs = [(r.draft_id, p) for r in runs for p in r.quote_pairs]
+    single_offered = 0
+    single_failed = 0
+    for draft_id in {d for d, _ in single_pairs}:
+        o, f = verify_quotes(
+            session.domain, draft_id, [p for d, p in single_pairs if d == draft_id]
+        )
+        single_offered += o
+        single_failed += f
+    single_cost = cost_of(runs)
+    single_tokens = single_cost.input_tokens + single_cost.output_tokens
+    single_findings = len(single_pairs)
+
+    single_metrics = [
+        Metric("findings_total", float(single_findings), len(runs)),
+        Metric(
+            "findings_per_run_mean",
+            single_findings / len(runs) if runs else None,
+            len(runs),
+        ),
+        Metric(
+            "tokens_per_finding",
+            single_tokens / single_findings if single_findings else None,
+            single_findings,
+            "tokens",
+        ),
+        Metric(
+            "cost_per_finding",
+            single_cost.total_usd / single_findings if single_findings else None,
+            single_findings,
+            "usd",
+            single_cost.is_lower_bound,
+        ),
+        Metric(
+            "quote_carrying_rate",
+            single_offered / single_findings if single_findings else None,
+            single_findings,
+        ),
+        Metric(
+            "unverified_quote_rate",
+            single_failed / single_offered if single_offered else None,
+            single_offered,
+        ),
+        Metric(
+            "cache_hit_rate",
+            single_cost.cached_input_tokens / single_cost.input_tokens
+            if single_cost.input_tokens
+            else None,
+            single_cost.calls,
+        ),
+    ]
+    single_config = session.config(
+        context_ceiling=AB_CEILING,
+        arm="matched_single_agent",
+        descriptions="v2",
+        broken_port="",
+        prompt_variant=PROMPT_VERSION_QUOTE,
+    )
+    session.record(
+        "matched", f"matched-single-n{len(runs)}", single_config, single_metrics, single_cost
+    )
+    session.write_traces("matched", runs, single_config.config_hash)
+
+    # -- orchestrated --------------------------------------------------------
+    rows: list[dict[str, Any]] = []
+    for draft_id in session.drafts:
+        for rep in range(reps):
+            worker = Worker(session.domain, draft_id, session.model, counter=session.counter)
+            orchestrator = Orchestrator(
+                domain=session.domain,
+                worker=ScopedWorkerAdapter(worker),
+                synthesis=ConcatSynthesis(),
+                config=orch_config,
+                model=session.model,
+            )
+            try:
+                orch = orchestrator.run(draft_id)
+            except BudgetExceeded as exc:
+                session.not_measured.append(f"matched orchestrated arm -- ceiling: {exc}")
+                break
+            quotes = [(f.text, getattr(f, "quote", None)) for f in orch.critique.findings]
+            offered, failed = verify_quotes(session.domain, draft_id, quotes)
+            rows.append(
+                {
+                    "draft_id": draft_id,
+                    "findings": len(quotes),
+                    "offered": offered,
+                    "failed": failed,
+                    "usage": orch.usage,
+                    "workers": orch.plan.worker_count,
+                }
+            )
+            print(
+                f"  [matched/orch] {draft_id} r{rep}: {rows[-1]['workers']} worker(s), "
+                f"{len(quotes)} finding(s), {offered} quoted, "
+                f"${session.guard.spent_usd:.4f}",
+                flush=True,
+            )
+
+    if not rows:
+        return out
+    orch_cost = cost_from_usages([r["usage"] for r in rows])
+    orch_tokens = orch_cost.input_tokens + orch_cost.output_tokens
+    orch_findings = sum(r["findings"] for r in rows)
+    orch_offered = sum(r["offered"] for r in rows)
+    orch_failed = sum(r["failed"] for r in rows)
+
+    orch_metrics = [
+        Metric("findings_total", float(orch_findings), len(rows)),
+        Metric(
+            "findings_per_run_mean", orch_findings / len(rows) if rows else None, len(rows)
+        ),
+        Metric(
+            "tokens_per_finding",
+            orch_tokens / orch_findings if orch_findings else None,
+            orch_findings,
+            "tokens",
+        ),
+        Metric(
+            "cost_per_finding",
+            orch_cost.total_usd / orch_findings if orch_findings else None,
+            orch_findings,
+            "usd",
+            orch_cost.is_lower_bound,
+        ),
+        Metric(
+            "quote_carrying_rate",
+            orch_offered / orch_findings if orch_findings else None,
+            orch_findings,
+        ),
+        Metric(
+            "unverified_quote_rate",
+            orch_failed / orch_offered if orch_offered else None,
+            orch_offered,
+        ),
+        Metric(
+            "cache_hit_rate",
+            orch_cost.cached_input_tokens / orch_cost.input_tokens
+            if orch_cost.input_tokens
+            else None,
+            orch_cost.calls,
+        ),
+        Metric(
+            "worker_count_mean",
+            statistics.fmean([r["workers"] for r in rows]),
+            len(rows),
+            "workers",
+        ),
+    ]
+    orch_config_row = session.config(
+        context_ceiling=0,
+        arm="matched_orchestrated",
+        phase="B",
+        worker_prompt_id=hashlib.sha256(
+            __import__("harness.worker", fromlist=["x"])._SYSTEM.encode("utf-8")
+        ).hexdigest()[:16],
+        **orchestrator_identity(orch_config),
+    )
+    session.record(
+        "matched", f"matched-orch-n{len(rows)}", orch_config_row, orch_metrics, orch_cost
+    )
+
+    out["single"] = {
+        "runs": len(runs),
+        "findings": single_findings,
+        "tokens": single_tokens,
+        "usd": single_cost.total_usd,
+        "offered": single_offered,
+        "failed": single_failed,
+    }
+    out["orchestrated"] = {
+        "runs": len(rows),
+        "findings": orch_findings,
+        "tokens": orch_tokens,
+        "usd": orch_cost.total_usd,
+        "offered": orch_offered,
+        "failed": orch_failed,
+    }
+    print(
+        f"\n  matched result: single {single_tokens / max(1, single_findings):,.0f} tok/finding "
+        f"vs orchestrated {orch_tokens / max(1, orch_findings):,.0f} tok/finding",
+        flush=True,
+    )
+    return out
 
 
 def _read_api_key(explicit: str | None) -> str:
@@ -1525,7 +1960,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-steps", type=int, default=12)
     parser.add_argument("--drafts", nargs="*", default=None)
     parser.add_argument("--results-dir", default=str(RESULTS_DIR))
-    parser.add_argument("--phases", default="ab", choices=["a", "b", "ab"])
+    parser.add_argument("--phases", default="ab", choices=["a", "b", "ab", "m", "abm"])
     parser.add_argument("--api-key", default=None)
     args = parser.parse_args(argv)
 
@@ -1543,6 +1978,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         arms = phase_a(session)
     if "b" in args.phases:
         phase_b(session, arms.get(f"ceiling_{AB_CEILING}", []))
+    if "m" in args.phases:
+        phase_matched(session)
     else:
         session.not_measured.append("Phase B -- not requested on this invocation")
 

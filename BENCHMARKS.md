@@ -24,14 +24,24 @@ Five results, four of them negative.
    error (§3.5).
 3. **The disciplined tool descriptions lost.** v2 costs +988 catalogue tokens
    and was 0.61 steps *worse*, not better (§3.6).
-4. **Orchestration cost 11.9× more per finding than a single agent**, because
-   96.7% of workers were funded below the step count they need (§4).
+4. **Orchestration still loses on cost, but by 2.19× and not 11.94×** — and
+   the single agent buys its cheapness with quotes that fail verification
+   **39.6%** of the time against the orchestrated **5.2%** (Fisher
+   p = 3.4×10⁻⁸). Per *verified* finding the gap is 1.44× (§4.5).
 5. **Loop detection has never been observed firing on the real path** — all
    three patterns at 0.0000 over 240 runs (§3.3).
 
 The one clean positive: with `draft.get_section` broken, the agent degraded
 loudly and correctly — 12/12 runs terminated normally having fabricated
 nothing (§3.7).
+
+> **Correction.** An earlier version of this file reported orchestration at
+> **11.94×** cost per finding. That number was correct for the configuration it
+> measured and wrong as a statement about orchestration: the worker pool was
+> under-funded (agent W1 diagnosed it, `c4558b1`), and the two sides of the
+> ratio counted different things. The superseded row is kept in §4.1–4.4 as the
+> evidence that the pool was the binding constraint; §4.5 is the matched
+> replacement. Nothing was deleted or overwritten.
 
 ---
 
@@ -47,7 +57,7 @@ nothing (§3.7).
 | Hardware | Apple Silicon arm64, macOS 15.6.1, Python 3.13.7, `openai` 1.109.1, `tiktoken` 0.8.0 |
 | Fixture bundle id | `3982d29fff18d4e4` |
 | Label snapshot id | `29237d999a88fa15`, n=212 |
-| Sinks | `eval/results/phase_a.jsonl` (10 records), `phase_b.jsonl` (1 record) — tracked, 0 skipped lines |
+| Sinks | `eval/results/phase_a.jsonl` (10 records), `phase_b.jsonl` (1), `matched.jsonl` (2) — tracked, 0 skipped lines, 0 unpriced calls |
 | Traces | `eval/results/phase_a.trace.jsonl`, 240 runs, 6.1 MB — **not tracked**, per the repo's `*.trace.jsonl` rule. Regenerate with the command above |
 
 ### The fixture bundle
@@ -396,18 +406,34 @@ do less work each; the measured agent does not. Every worker was funded below
 the point where it emits its first `FINDING:` line, so the orchestration paid
 for five agents and got the output of roughly one-tenth of one.
 
-### 4.2 Cost per finding: single agent versus orchestrated
+### 4.2 Cost per finding at pool 24 — and why the ratio was withdrawn
 
 | | n (findings) | tokens/finding | $/finding |
 |---|---:|---:|---:|
-| Single agent (32k, n=36 runs) | 80 | 18,343 | $0.0085 |
-| Orchestrated (n=12 orchestrations) | 10 | 97,245 | $0.1015 |
-| **Orchestrated ÷ single** | | **5.30×** | **11.94×** |
+| Single agent, `single_agent_v1` (32k, n=36 runs) | 80 | 18,343 | $0.0085 |
+| Orchestrated, pool 24 (n=12 orchestrations) | 10 | 97,245 | $0.1015 |
 
-**Orchestration cost 11.9× more per finding and produced one-eighth as many
-findings.** This is the case where the agent loses, and it is the honest headline
-of Phase B. Note the two figures have different denominators (80 findings versus
-10) and the orchestrated ratio is the less reliable of the two.
+Both rows stand. **The ratio between them does not**, and this file previously
+published it as **11.94×**. Two independent reasons, either of which is
+disqualifying:
+
+1. **The orchestrated side was starved, not representative.** §4.1: 58 of 60
+   workers were cut off mid-read. Agent W1 then isolated the cause and showed
+   that raising the pool from 24 to 40 moves cost per finding from $0.0993 to
+   $0.0123 — an 8× swing from two integers, with the worker prompt
+   byte-identical (`docs/WORKER_YIELD.md`).
+2. **The two sides did not count the same object.** `single_agent_v1` never
+   asks for a quote, so 0% of its 80 findings carry one and their fabrication
+   rate is not merely unmeasured but *unmeasurable*. The orchestrated findings
+   are ~97% quote-carrying and every quote is checkable against
+   `anchor.verify`. Dividing dollars by each treats a verifiable claim and an
+   unverifiable one as the same unit.
+
+The arithmetically tempting move — divide W1's $0.0123 by the $0.0085 above and
+publish "≈1.45×" — reproduces reason 2 exactly, and additionally differences two
+config hashes across two sessions with different prefix-cache warmth, which
+§3.8 shows can invert a dollar ordering on its own. §4.5 replaces it with a
+matched measurement instead, and the matched answer is **2.19×**, not 1.45×.
 
 ### 4.3 Context isolation — the claim does not survive measurement
 
@@ -458,6 +484,95 @@ different distributions and the fixture-time one does not predict the real one.
 Note the `max_workers=6` clamp binds on a third of runs, so the upper tail is
 censored — the policy would have spawned more.
 
+### 4.5 The matched comparison — single agent versus orchestrated, done properly
+
+§4.2 explains why the pool-24 ratio was withdrawn rather than repaired. This is
+the replacement, and it was run to make the comparison honest rather than to
+caveat it.
+
+**What is held fixed.** One process, one session, the same three manuscripts,
+4 replicates each. Both sides use the **same quote-asking format**, the **same
+parser** (`parse_findings_with_quotes` is byte-identical in output to
+`harness/worker.py:_raw_findings`, pinned by a test), and the **same
+`anchor.verify` check** on every quote. Orchestrated runs at the adopted
+pool = 40.
+
+**What still differs, and cannot be removed:** the single agent is unscoped and
+the workers are scoped, and their prompts differ in the sentences that are about
+scope. That is the thing being compared, not a defect in the comparison.
+
+| | single agent | orchestrated (pool 40) |
+|---|---:|---:|
+| config hash | `3fcd2d82536bcadd` | `f145094575dd3b1c` |
+| runs | 12 | 12 orchestrations / 60 workers |
+| findings | 48 | 158 |
+| findings per run | 4.00 | 13.17 |
+| quote-carrying rate | 1.000 (n=48) | 0.968 (n=158) |
+| **unverified quote rate** | **0.3958 (n=48)** | **0.0523 (n=153)** |
+| tokens per finding | 6,307 (n=48) | 13,786 (n=158) |
+| $ per finding | $0.0048 (n=48) | $0.0122 (n=158) |
+| prefix-cache hit rate | 0.863 | 0.763 |
+| spend | $0.2288 | $1.9311 |
+
+**Orchestration is 2.19× more tokens and 2.56× more dollars per finding.** It
+still loses on cost. The 11.94× in §4.2 was five times too harsh.
+
+**But the denominators are not equally trustworthy, and that is the result.**
+The single agent's quotes fail `anchor.verify` **39.6%** of the time; the
+orchestrated worker's fail **5.2%**. Fisher exact, two-sided, 19/48 against
+8/153: **p = 3.4×10⁻⁸**. This is not a marginal difference and it is not noise.
+
+Recomputing on findings whose quote actually verified:
+
+| | verified findings | tokens each | $ each |
+|---|---:|---:|---:|
+| single agent | 29 | 10,439 | $0.0079 |
+| orchestrated | 145 | 15,022 | $0.0133 |
+| **orchestrated ÷ single** | | **1.44×** | **1.69×** |
+
+So the honest summary is narrower than either previous claim: **orchestration
+costs about 1.4–1.7× per verified finding and produces 5× as many of them, and
+the single agent's apparent cheapness is substantially bought by asserting
+quotes that are not in the manuscript.**
+
+The mechanism is visible in the design. A scoped worker quotes from the two or
+three sections it has just paged through; an unscoped agent ranges over the
+whole manuscript and reconstructs quotes from further back in a context it read
+many steps ago. W1 found the same failure concentrated on mathematical text —
+the model re-rendering notation it genuinely read — and `anchor.verify` cannot
+distinguish that from invention. Neither can this table: **0.3958 is an upper
+bound on fabrication, not a count of lies.**
+
+Per-manuscript, the orchestrated yield is extremely uneven and the pool-40
+residual defect is visible in it:
+
+| manuscript | sections | single-agent findings (4 runs) | orchestrated findings (4 runs) |
+|---|---:|---:|---:|
+| `10eQ4Cfh8p` | 8 | 21 | 96 |
+| `cXs5md5wAq` | 8 | 13 | 46 |
+| `kKRbAY4CXv` | 12 | 14 | **16** (16, 0, 0, 0) |
+
+Three of four `kKRbAY4CXv` orchestrations returned **zero** findings even at
+pool 40. That is the manuscript W1 identified as having workers scoped to 14-page
+section pairs, and it is direct confirmation that raising the pool is a
+mitigation and not a fix (§4.6).
+
+### 4.6 What is still broken
+
+W1's own accounting, reproduced because it bounds every number in §4.5: at
+pool 40, **19 of 30 workers still exhaust their budget**, reading 7–21 pages
+against 6–10 steps. The allocation rule weights by concern priority and **never
+looks at how much text a scope contains**, so it over-funds short scopes to drag
+medium ones over the line and still cannot fund long ones.
+
+The real fix is size-aware allocation, which needs per-section sizes on
+`ManuscriptProfile` — the orchestrator is forbidden from reading manuscript text
+and a test enforces that. It is outside anyone's current ownership, recommended
+in `docs/WORKER_YIELD.md`, and pinned by
+`test_step_allocation_is_blind_to_scope_size` so that fixing it becomes visible.
+**Raising the pool from 24 to 40 is a mitigation. The `kKRbAY4CXv` column above
+is what the unfixed defect looks like at the new default.**
+
 ---
 
 ## 5. Spend
@@ -471,21 +586,23 @@ it never truncates.
 | Full run #1 | **discarded** — killed on discovery of the empty label snapshot | $0.6800 |
 | Full run #2 | Phase A complete (240 runs); interrupted during Phase B | $4.2322 |
 | Phase B #1 | **discarded** — killed to add worker-status diagnostics | $0.3408 |
-| Phase B #2 | complete, 12 orchestrations | $1.0150 |
-| **Total actual spend** | | **$6.4374** |
+| Phase B #2 | complete, 12 orchestrations at pool 24 | $1.0150 |
+| Matched comparison (§4.5) | complete, 12 single-agent runs + 12 orchestrations at pool 40 | $2.1599 |
+| **Total actual spend** | | **$8.5973** |
 
-Of that, **$5.0939** is attributable to rows that survive in the sinks
-(`phase_a` $4.0789 over 10 records, `phase_b` $1.0150 over 1 record). The
-remaining $1.3435 bought the pilot and two discarded runs, and is reported
-because a spend figure that counts only the runs you kept is not a spend figure.
+Of that, **$7.2538** is attributable to rows that survive in the sinks
+(`phase_a` $4.0789 over 10 records, `phase_b` $1.0150 over 1, `matched` $2.1599
+over 2). The remaining $1.3435 bought the pilot and two discarded runs, and is
+reported because a spend figure that counts only the runs you kept is not a
+spend figure.
 
 **Zero unpriced calls.** Every cost above is an equality, not a lower bound. Had
 any call been unpriced, `CostSummary.is_lower_bound` would have set and every
 figure derived from it would render `>=` permanently.
 
-$7.56 of the ceiling was left unspent. Nothing was skipped for budget; the
-"not measured" items below are limited by time and by dependencies in flight,
-and each says which.
+$5.40 of the $14.00 ceiling was left unspent. Nothing was skipped for budget;
+the "not measured" items below are limited by time and by dependencies in
+flight, and each says which.
 
 ---
 
@@ -504,14 +621,14 @@ Stated plainly, with the reason.
    and pointing a paid sweep at a moving adapter would have produced numbers
    that describe neither version.
 
-3. **Whether orchestration can win with an adequate step pool.** §4.1 shows it
-   lost with 4.8 steps per worker against a 7–8 step requirement. That is a
-   measurement of *this budget policy*, not of orchestration. Re-running with
-   `total_worker_steps` raised to ~40 would be the informative experiment and it
-   was not run: changing a config constant mid-measurement produces a second
-   configuration, and there was not time to give it its own `n`. The result as
-   published is "this orchestrator, as configured, loses 11.9× on cost per
-   finding" — not "orchestration does not work".
+3. **Whether the residual 19-of-30 exhaustion is fixable by allocation rather
+   than by funding.** §4.6: the fix is size-aware allocation and it needs
+   per-section sizes on `ManuscriptProfile`, which the orchestrator is forbidden
+   from deriving. Not attempted here — it is outside this file's ownership and
+   is recommended in `docs/WORKER_YIELD.md`. *(The question this entry used to
+   ask — whether orchestration wins with an adequate pool — is now measured in
+   §4.5. It narrows sharply, from 11.94× to 2.19× per finding and 1.44× per
+   verified finding, and still does not win.)*
 
 4. **Tool-selection accuracy.** `tool_selection_accuracy` reports
    `no data (n=0)` in every arm: there are no hand-labelled expected

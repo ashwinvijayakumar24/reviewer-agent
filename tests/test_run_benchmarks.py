@@ -653,3 +653,147 @@ def test_the_worker_prompt_is_in_the_phase_b_config_hash(tmp_path, domain, monke
     before = config_hash()
     monkeypatch.setattr(worker_module, "_SYSTEM", worker_module._SYSTEM + "\nQUOTE: ...")
     assert config_hash() != before
+
+
+# ---------------------------------------------------------------------------
+# The orchestrator pool must separate Phase B hashes
+# ---------------------------------------------------------------------------
+
+
+def test_the_step_pool_separates_phase_b_config_hashes():
+    """The omission that let a 24-step and a 40-step run share a hash.
+
+    W1 measured cost per finding at $0.0993 (pool 24) and $0.0123 (pool 40) —
+    an 8x difference from two integers. Before this, the Phase B config carried
+    the model, adapter, bundle, labels and worker prompt and **nothing about the
+    orchestrator**, so those two arms were byte-identical in the hash.
+    """
+    from dataclasses import replace as dc_replace
+    from harness.orchestrator import OrchestratorConfig
+
+    pool40 = OrchestratorConfig()
+    pool24 = dc_replace(pool40, total_worker_steps=24, total_worker_tokens=48_000)
+    assert (
+        rb.orchestrator_identity(pool40)["orchestrator_config_id"]
+        != rb.orchestrator_identity(pool24)["orchestrator_config_id"]
+    )
+
+
+def test_the_adopted_pool_is_recorded_legibly_not_only_hashed():
+    """A human reading a row must see the pool without reversing a digest."""
+    from harness.orchestrator import OrchestratorConfig
+
+    identity = rb.orchestrator_identity(OrchestratorConfig())
+    assert identity["total_worker_steps"] == OrchestratorConfig().total_worker_steps
+    assert identity["total_worker_tokens"] == OrchestratorConfig().total_worker_tokens
+
+
+def test_any_orchestrator_knob_moves_the_identity_not_just_the_pool():
+    """Hashed as a whole, because the next knob to move is not in anyone's list."""
+    from dataclasses import replace as dc_replace
+    from harness.orchestrator import OrchestratorConfig
+
+    base = OrchestratorConfig()
+    for field, value in (
+        ("max_workers", 3),
+        ("max_scope_fraction", 0.9),
+        ("min_worker_steps", 7),
+        ("tokens_per_worker", 5000),
+    ):
+        other = dc_replace(base, **{field: value})
+        assert (
+            rb.orchestrator_identity(other)["orchestrator_config_id"]
+            != rb.orchestrator_identity(base)["orchestrator_config_id"]
+        ), f"{field} did not move the orchestrator identity"
+
+
+def test_phase_b_rows_carry_the_orchestrator_identity(tmp_path):
+    from harness.orchestrator import OrchestratorConfig
+
+    rb.main(["--dry-run", "--replicates", "3", "--phases", "b", "--results-dir", str(tmp_path)])
+    record = ResultSink(tmp_path / "phase_b.jsonl").read().records[0]
+    extra = record.config.extra
+    assert extra["orchestrator_config_id"] == rb.orchestrator_identity(
+        OrchestratorConfig()
+    )["orchestrator_config_id"]
+    assert extra["total_worker_steps"] == OrchestratorConfig().total_worker_steps
+    assert extra["worker_prompt_id"]
+
+
+# ---------------------------------------------------------------------------
+# The matched comparison
+# ---------------------------------------------------------------------------
+
+
+def _trace_with(text: str):
+    from harness.trace import RunTrace, StepRecord
+
+    trace = RunTrace(run_id="x", domain="d", model="m")
+    trace.steps.append(StepRecord(index=0, text=text, finish_reason="stop"))
+    trace.final_text = text
+    return trace
+
+
+SAMPLE = """FINDING: the baseline is weak
+QUOTE: "we compare against a single baseline"
+Some prose here.
+FINDING: no ablation
+FINDING: the baseline is weak
+QUOTE: "a later restatement supplies the quote"
+"""
+
+
+def test_the_quote_parser_is_identical_to_the_workers(domain):
+    """Otherwise the single-vs-orchestrated result is partly a parser artifact.
+
+    Not "equivalent" — identical output on the same input. The two arms of the
+    matched comparison must count findings by exactly one rule.
+    """
+    from harness.worker import Worker
+
+    trace = _trace_with(SAMPLE)
+    worker = Worker(domain, DRAFT, None)
+    assert rb.parse_findings_with_quotes(trace) == worker._raw_findings(trace)
+
+
+def test_a_quote_two_lines_below_its_finding_does_not_attach():
+    trace = _trace_with("FINDING: a\nunrelated prose\nQUOTE: \"orphaned\"\n")
+    assert rb.parse_findings_with_quotes(trace) == [("a", None)]
+
+
+def test_a_restatement_fills_a_missing_quote_but_never_replaces_one():
+    trace = _trace_with(
+        'FINDING: a\nQUOTE: "first"\nx\nFINDING: a\nQUOTE: "second"\n'
+    )
+    assert rb.parse_findings_with_quotes(trace) == [("a", "first")]
+
+
+def test_the_quote_prompt_differs_from_v1_only_by_the_quote_instruction():
+    assert "QUOTE:" in rb.SINGLE_AGENT_SYSTEM_QUOTE
+    assert "QUOTE:" not in rb.SINGLE_AGENT_SYSTEM
+    # everything before the FINDING template is untouched
+    head = rb.SINGLE_AGENT_SYSTEM.split("FINDING: <one specific")[0]
+    assert rb.SINGLE_AGENT_SYSTEM_QUOTE.startswith(head)
+
+
+def test_verify_quotes_counts_offered_and_failed(domain):
+    real = domain.draft.get_section(DRAFT, domain.draft.list_sections(DRAFT)[0], 1).text
+    snippet = " ".join(real.split()[:8])
+    offered, failed = rb.verify_quotes(
+        domain, DRAFT, [("a", snippet), ("b", "zzz not in the manuscript zzz"), ("c", None)]
+    )
+    assert offered == 2, "a finding with no quote is not an offered quote"
+    assert failed == 1
+
+
+def test_the_matched_arms_are_two_config_hashes(tmp_path):
+    rb.main(["--dry-run", "--replicates", "4", "--phases", "m", "--results-dir", str(tmp_path)])
+    read = ResultSink(tmp_path / "matched.jsonl").read()
+    assert read.skipped == 0
+    assert len(read.records) == 2
+    assert len({r.config_hash for r in read.records}) == 2
+    arms = {r.config.extra["arm"] for r in read.records}
+    assert arms == {"matched_single_agent", "matched_orchestrated"}
+    for record in read.records:
+        assert record.metric("tokens_per_finding") is not None
+        assert record.metric("unverified_quote_rate") is not None
