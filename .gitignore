@@ -16,6 +16,10 @@ venv/
 runs/
 *.trace.jsonl
 eval/results/raw/
+# eval/run_headtohead.py redirects Noesis's matcher cache here so that the Noesis
+# checkout stays read-only. Regenerable embeddings and judge verdicts; the sink
+# carries every published number.
+eval/results/.matchcache/
 
 # Fixtures are generated from a Noesis checkout by scripts/build_fixtures.py.
 # The small committed bundle under fixtures/ IS tracked -- that is what makes a
