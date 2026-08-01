@@ -42,6 +42,13 @@ Both ship with trivial stand-ins (``EchoWorker``, ``ConcatSynthesis``) so this
 file is testable on its own. The stand-ins are not placeholders to delete: a
 worker that does nothing but echo its scope is the control arm that separates
 "the decomposition was good" from "the worker model was good".
+
+``ScopedWorkerAdapter`` binds the real ``harness.worker.Worker`` onto that seam.
+The adapter lives here rather than there because the consumer of an interface
+should absorb its impedance, and because keeping the translation in one place
+means the fold from the worker's seven statuses onto this module's three outcome
+flags is a table one can read and argue with instead of a condition scattered
+across call sites.
 """
 
 from __future__ import annotations
@@ -69,6 +76,7 @@ __all__ = [
     "OrchestratorConfig",
     "Plan",
     "ScopeAssignment",
+    "ScopedWorkerAdapter",
     "SynthesisPort",
     "TriageConfig",
     "TriageResult",
@@ -201,6 +209,9 @@ class EventKind(str, Enum):
     WORKER_BUDGET_EXHAUSTED = "worker_budget_exhausted"
     WORKER_OVERSPENT = "worker_overspent"
     WORKER_FAILED = "worker_failed"
+    WORKER_EMPTY = "worker_empty"
+    WORKER_RETRIED = "worker_retried"
+    WORKER_REASSIGN_DECLINED = "worker_reassign_declined"
 
 
 @dataclass(frozen=True)
@@ -251,11 +262,19 @@ class Plan:
 
 @dataclass(frozen=True)
 class Finding:
-    """One criticism, grounded or not.
+    """One criticism, grounded or not, with the provenance to audit it.
 
     ``quote`` is optional and its absence is informative: a finding with no
     verbatim anchor is one the worker never grounded, and synthesis is expected
     to treat it differently rather than averaging it in.
+
+    ``worker_id``, ``sections`` and ``partial`` travel with the payload rather
+    than being reconstructed by joining against the plan. A synthesis step that
+    iterates findings and forgets which result they came from is the obvious way
+    for the partial label to be lost, and a lost partial label is a caveated
+    claim promoted to a confident one. ``section`` is populated only when the
+    finding is attributable to exactly one section, so it is never a lie about
+    where the evidence came from; ``sections`` always carries the full scope.
     """
 
     concern: str
@@ -263,19 +282,46 @@ class Finding:
     section: str | None = None
     quote: str | None = None
     confidence: float = 0.5
+    worker_id: str = ""
+    sections: tuple[str, ...] = ()
+    partial: bool = False
 
 
 @dataclass(frozen=True)
 class WorkerResult:
     """What one worker returns. The orchestrator never sees its context.
 
-    ``exhausted`` and ``failed`` are separate booleans because they call for
-    different handling and, more importantly, because they degrade the final
-    critique differently. The baseline's answer to a failed reviewer is a
-    synthetic rating-5 vote that enters the meta-review indistinguishable from a
-    real one; the whole point of carrying these flags is that nothing here
-    invents a finding to fill a hole, and synthesis is told which results are
-    partial.
+    Three outcome flags, not two, and the third is the one that is easy to get
+    wrong. ``harness.worker`` classifies into seven statuses; they fold onto
+    these flags as follows, and the fold is a decision this module owns:
+
+    ====================  ==========  ========  =======  ====================
+    worker status         exhausted   failed    empty    reading
+    ====================  ==========  ========  =======  ====================
+    ``COMPLETE``          no          no        no       covered, findings
+    ``PARTIAL``           **yes**     no        no       covered, incomplete
+    ``EMPTY``             no          no        **yes**  covered, clean nil
+    ``BUDGET_EXHAUSTED``  **yes**     no        no       not covered
+    ``TIMED_OUT``         **yes**     no        no       not covered
+    ``MALFORMED``         no          **yes**   no       not covered
+    ``TOOL_FAILED``       no          **yes**   no       not covered
+    ====================  ==========  ========  =======  ====================
+
+    ``EMPTY`` is deliberately neither degraded nor failed. A worker that read
+    its whole scope and honestly raised nothing has *covered its concern*; the
+    absence of findings is its answer, not its failure. Folding it into
+    ``failed`` would inflate the worker-failure rate — a published Phase B
+    benchmark — with clean runs, and folding it into ``exhausted`` would make
+    the final review report a concern as uninvestigated when it was investigated
+    and came back clean. Both errors are invisible downstream because the
+    finding list looks identical in all three cases. Hence the separate flag and
+    ``Orchestration.uncovered_concerns``, which counts ``EMPTY`` as covered.
+
+    ``status`` and ``action`` carry the worker's own vocabulary through verbatim
+    (as plain strings, so this module does not import an implementation of its
+    own seam). Nothing here fabricates a finding for a degraded worker: the
+    named failure mode is the baseline's synthetic rating-5 vote, which enters
+    aggregation indistinguishable from a real one.
 
     ``trace`` is whatever the worker's loop produced. Typed loosely so this
     module does not depend on the worker's internals; the orchestrator only ever
@@ -290,11 +336,37 @@ class WorkerResult:
     trace: Any = None
     exhausted: bool = False
     failed: bool = False
+    empty: bool = False
     error: str = ""
+    status: str = ""
+    """The worker's own status value, verbatim. Empty when the worker did not
+    report one, which is the case for the stand-ins."""
+
+    action: str = ""
+    """The worker's ``NextAction`` recommendation, verbatim. A recommendation:
+    the orchestrator decides (see ``Orchestrator.run``)."""
+
+    attempt: int = 1
+    isolation_ratio: float | None = None
+    """Measured context share, in tokens, including prompt and schema overhead
+    on both sides. ``None`` when the worker did not measure it — reported as
+    unknown rather than as 1.0, because a missing measurement and a worker that
+    saw everything are different facts."""
 
     @property
     def degraded(self) -> bool:
+        """Ran out of allowance or broke. ``EMPTY`` is neither."""
         return self.exhausted or self.failed
+
+    @property
+    def covered_its_concern(self) -> bool:
+        """True when this concern was actually investigated to a conclusion.
+
+        A partial result counts: it read something and raised something. An
+        empty result counts: it read its scope and raised nothing. A worker that
+        stopped with nothing to show does not.
+        """
+        return bool(self.findings) or self.empty
 
 
 @dataclass(frozen=True)
@@ -316,18 +388,40 @@ class WorkerPort(Protocol):
 
     Contract, in full:
 
-    - It may read **only** ``assignment.section_titles``. Nothing enforces this
-      but the worker itself; the orchestrator verifies after the fact by
-      comparing the returned findings' ``section`` fields, which is why
-      ``Finding.section`` exists.
-    - It must not exceed ``assignment.budget``. If it stops because it hit the
-      ceiling it returns ``exhausted=True`` with whatever partial findings it
-      has — silence and exhaustion must be distinguishable.
-    - It may raise. The orchestrator catches, records ``WORKER_FAILED`` and
-      proceeds degraded; it never retries by default (see ``Orchestrator.run``).
+    - It may read **only** ``assignment.section_titles``, and in the shipped
+      implementation this is enforced *below the prompt*: ``worker.ScopedToolbox``
+      refuses ``draft.get_section`` for an unassigned title with a prompt-shaped
+      ``ToolError``, and ``draft.list_sections`` returns only the assigned
+      titles, so the reachable world is defined by the tool layer rather than
+      requested by the system message. That upgrade matters to the claim being
+      made: "we told the model not to" has a compliance rate, "the call raises"
+      is an invariant, and only the second one supports an isolation number.
+
+      One residual leak, documented rather than papered over: ``anchor.verify``
+      is unscoped. A worker could in principle probe text outside its scope one
+      guessed verbatim quote at a time. It is left open because closing it would
+      break grounding for every legitimate quote, and because guessing a
+      sentence you have never read is not a practical exfiltration path — but
+      the isolation claim is "enforced for the reader, open for the verifier",
+      not "airtight".
+
+    - It must not exceed ``assignment.budget``. If it stops because it hit a
+      ceiling it says so through ``status``/``exhausted`` with whatever partial
+      findings it has — silence and exhaustion must be distinguishable. Token
+      spend accumulated *across* steps is not something the worker's own guards
+      can see, so the orchestrator checks it afterwards against the ledger and
+      records ``WORKER_OVERSPENT``.
+
+    - It may raise. The orchestrator catches, records ``WORKER_FAILED``, and
+      proceeds degraded without retrying: an exception is a contract breach, not
+      a fumbled output format.
+
+    - ``attempt`` is passed by the orchestrator on a retry so the worker can
+      carry it on its result. A worker that ignores it still works; a worker
+      that records it makes "we retried 4 of 11 workers" a count over rows.
     """
 
-    def run(self, assignment: ScopeAssignment) -> WorkerResult:
+    def run(self, assignment: ScopeAssignment, *, attempt: int = 1) -> WorkerResult:
         ...
 
 
@@ -360,13 +454,15 @@ class EchoWorker:
         self.per_section = per_section
         self.seen: list[ScopeAssignment] = []
 
-    def run(self, assignment: ScopeAssignment) -> WorkerResult:
+    def run(self, assignment: ScopeAssignment, *, attempt: int = 1) -> WorkerResult:
         self.seen.append(assignment)
         findings = tuple(
             Finding(
                 concern=assignment.concern.label,
                 text=f"{assignment.concern.label}: reviewed {title!r}",
                 section=title,
+                worker_id=assignment.worker_id,
+                sections=assignment.section_titles,
             )
             for title in assignment.section_titles
             for _ in range(self.per_section)
@@ -376,6 +472,9 @@ class EchoWorker:
             concern_label=assignment.concern.label,
             findings=findings,
             steps=len(assignment.section_titles),
+            status="complete",
+            action="proceed",
+            attempt=attempt,
         )
 
 
@@ -399,10 +498,131 @@ class ConcatSynthesis:
                 note = " [worker failed; this concern is uncovered]"
             elif result.exhausted:
                 note = " [budget exhausted; partial]"
+            elif result.empty:
+                note = " [investigated; nothing to raise]"
             lines.append(
                 f"- {result.concern_label}: {len(result.findings)} finding(s){note}"
             )
         return Critique(text="\n".join(lines), findings=findings, verifications=0)
+
+
+# ---------------------------------------------------------------------------
+# The adapter onto harness.worker
+# ---------------------------------------------------------------------------
+
+#: The status fold, stated once as data so it can be read without tracing code.
+#: See ``WorkerResult`` for the argument, in particular for why ``empty`` is a
+#: third flag rather than a value of one of the other two.
+EXHAUSTED_STATUSES = frozenset({"partial", "budget_exhausted", "timed_out"})
+FAILED_STATUSES = frozenset({"malformed", "tool_failed"})
+EMPTY_STATUSES = frozenset({"empty"})
+
+#: Which worker recommendations this orchestrator is prepared to act on. See
+#: ``Orchestrator.run`` for why ``reassign`` is not among them.
+RETRYABLE_ACTIONS = frozenset({"retry"})
+
+
+class ScopedWorkerAdapter:
+    """Adapts ``harness.worker.Worker`` onto this module's ``WorkerPort``.
+
+    The two halves of Phase B were built concurrently against a Protocol rather
+    than against each other, so their type sets differ, and one of them owes the
+    other an adapter. It lives here because the orchestrator owns the seam: the
+    consumer defines the interface, and the consumer absorbs the impedance.
+
+    Two things this deliberately does *not* do:
+
+    - **It does not import ``harness.worker`` at module scope.** The import is
+      inside ``run``. Importing an implementation of your own Protocol at module
+      level inverts the dependency direction and would mean every consumer of
+      ``orchestrator`` — including a synthesis module that never spawns a worker
+      — transitively pulls in a loop, a toolbox and a tokenizer. Everything the
+      adapter reads on the way back out is read as a *value*
+      (``status.value``, ``action.value``), never as a type, so no isinstance
+      check ties this file to that one.
+
+    - **It does not re-derive anything the worker already measured.**
+      ``isolation_ratio`` comes from ``ContextGiven``, which counts real tokens
+      with a named tokenizer and charges prompt overhead to both sides of the
+      ratio. The plan's ``context_share`` is a section count made before any
+      text was read; keeping both is the point, because the second is a
+      prediction and the first is a measurement, and a prediction that stops
+      matching its measurement is a bug worth seeing.
+
+    Budget translation is the one lossy step, and it is lossy in a stated
+    direction. ``WorkerBudget.max_tokens`` here is a *cumulative* allowance
+    across the worker's whole run; ``worker.WorkerBudget.ceiling_tokens`` is a
+    *window* ceiling. Mapping one onto the other bounds any single window by the
+    whole allowance, which is necessary but not sufficient: eight steps of 5k
+    each stay under a 20k window while spending 40k. So the cumulative share is
+    enforced after the fact, from the trace, as ``WORKER_OVERSPENT``. The
+    alternative — inventing a per-step token guard inside a module I do not own
+    — would be a second budget mechanism competing with the worker's own four.
+    """
+
+    def __init__(self, inner: Any, *, max_usd: float = 0.50) -> None:
+        self.inner = inner
+        self.max_usd = max_usd
+
+    def run(self, assignment: ScopeAssignment, *, attempt: int = 1) -> WorkerResult:
+        from harness.worker import WorkerBudget as _WorkerBudget, WorkerScope as _WorkerScope
+
+        scope = _WorkerScope(
+            worker_id=assignment.worker_id,
+            concern=f"{assignment.concern.label}: {assignment.concern.rationale}",
+            sections=tuple(assignment.section_titles),
+        )
+        budget = _WorkerBudget(
+            max_steps=assignment.budget.max_steps,
+            max_usd=self.max_usd,
+            ceiling_tokens=assignment.budget.max_tokens,
+        )
+        result = self.inner.run(scope, budget, attempt=attempt)
+        return self.translate(assignment, result)
+
+    @staticmethod
+    def translate(assignment: ScopeAssignment, result: Any) -> WorkerResult:
+        """Fold a ``worker.WorkerResult`` onto the orchestrator's flags.
+
+        Static and separate from ``run`` so the fold can be tested against a
+        constructed result without standing up a loop, and so a different worker
+        implementation that produces the same shape can reuse it.
+        """
+        status = _value(result.status)
+        findings = tuple(
+            Finding(
+                concern=assignment.concern.label,
+                text=f.text,
+                section=f.sections[0] if len(f.sections) == 1 else None,
+                worker_id=f.worker_id,
+                sections=tuple(f.sections),
+                partial=f.partial,
+            )
+            for f in result.findings
+        )
+        trace = getattr(result, "trace", None)
+        given = getattr(result, "context_tokens_given", None)
+        return WorkerResult(
+            worker_id=assignment.worker_id,
+            concern_label=assignment.concern.label,
+            findings=findings,
+            usage=trace.usage if trace is not None else Usage(),
+            steps=trace.total_steps if trace is not None else 0,
+            trace=trace,
+            exhausted=status in EXHAUSTED_STATUSES,
+            failed=status in FAILED_STATUSES,
+            empty=status in EMPTY_STATUSES,
+            error=getattr(result, "failure_detail", ""),
+            status=status,
+            action=_value(getattr(result, "action", "")),
+            attempt=getattr(result, "attempt", 1),
+            isolation_ratio=given.isolation_ratio if given is not None else None,
+        )
+
+
+def _value(item: Any) -> str:
+    """The string behind a ``str``-Enum member, without importing the Enum."""
+    return getattr(item, "value", item) or ""
 
 
 # ---------------------------------------------------------------------------
@@ -461,6 +681,20 @@ class OrchestratorConfig:
     worker count."""
 
     min_worker_tokens: int = 4_000
+
+    max_worker_retries: int = 1
+    """At most one extra attempt, and only for the two failure classes a second
+    attempt can actually fix (see ``Orchestrator.run``). One rather than two
+    because the second retry has never been observed to help in any failure
+    class enumerated here, and because each attempt multiplies realised cost
+    against a plan that was priced for one."""
+
+    worker_max_usd: float = 0.50
+    """A per-worker dollar backstop, passed through to the worker's own guard.
+    Not an allocated share: the pool this orchestrator splits is steps and
+    tokens, because a dollar figure cannot be divided at plan time without
+    knowing the model's price, and a budget that silently assumes a price is how
+    a spend ledger becomes fiction."""
 
     triage: TriageConfig = field(default_factory=TriageConfig)
 
@@ -834,63 +1068,73 @@ class Orchestrator:
     def run(self, draft_id: str) -> "Orchestration":
         """Plan, dispatch every worker, synthesise.
 
-        The exhaustion policy, stated once and implemented literally:
+        **The degradation policy, stated once and implemented literally.** It
+        started as a blanket "never retry" and was narrowed after the worker
+        landed with a per-failure-class recommendation that argues better than
+        the blanket rule did. What survived the revision, and why:
 
-        1. A worker that reports ``exhausted`` is **not** retried. Rerunning it
-           with the same budget is superstition, and re-running it with a larger
-           one silently breaks the pool arithmetic that makes cost comparable
-           across worker counts.
-        2. Its partial findings are kept. Discarding them would throw away the
-           part of the concern that *was* covered.
-        3. The result is marked degraded, the event is recorded, and synthesis
-           is told. Nothing is fabricated to fill the gap — the failure mode
-           being avoided by name is a synthetic mid-scale rating that enters
-           aggregation as a real vote.
-        4. A worker that raises is treated the same way, with empty findings and
-           ``WORKER_FAILED``. The run degrades; it does not crash.
+        1. **Retry, but only where a second attempt can change the outcome.**
+           The worker recommends ``RETRY`` for exactly two classes.
+           ``MALFORMED`` is a model that had the evidence and fumbled the output
+           format — the one failure an identical second attempt genuinely fixes.
+           ``TIMED_OUT`` is transient by definition: same scope, fresh clock.
+           Both are adopted, bounded by ``max_worker_retries``.
+
+        2. **The retry re-issues the *same* budget, never a larger one.** This
+           is what preserves the original objection's substance. The pool is a
+           planning device that makes per-worker allowance comparable across
+           worker counts; growing a budget on retry would make "24 steps split
+           N ways" false as a description of what ran. What a retry *does*
+           change is realised cost — a run with ``r`` retries can spend up to
+           ``(N + r) / N`` of the plan. So the pool stays the planning unit and
+           the ledger stays the cost unit: ``Orchestration.attempt_count`` and
+           the summed usage are what any cost-per-finding figure divides, never
+           the planned pool. That distinction was the real content of the
+           no-retry rule, and it is kept without keeping the rule.
+
+        3. **``BUDGET_EXHAUSTED`` is not retried and its ``REASSIGN`` is
+           declined.** Repeating it spends the same budget for the same result;
+           the worker is right that splitting the scope is the only thing that
+           would change the outcome. But splitting a scope mid-run would change
+           the worker count *after* the plan, and the plan's value is that it is
+           a pre-run artifact a human can label for decomposition quality. So
+           the recommendation is recorded as declined rather than silently
+           ignored, and it is the strongest argument for a second planning pass
+           that this design does not yet have.
+
+        4. **``TOOL_FAILED`` proceeds degraded**, per the worker's own
+           reasoning: the loop already marked the capability down, and a retry
+           pays full price to rediscover that.
+
+        5. **Partial findings are always kept, and nothing is ever fabricated.**
+           A worker that raises gets an empty result and ``WORKER_FAILED``; the
+           run degrades, it does not crash, and no synthetic finding fills the
+           gap. The failure mode being avoided by name is the baseline's
+           synthetic mid-scale rating that enters aggregation as a real vote.
         """
         plan = self.plan(draft_id)
         events = list(plan.events)
         results: list[WorkerResult] = []
 
         for assignment in plan.assignments:
-            try:
-                result = self.worker.run(assignment)
-            except (ToolError, RuntimeError, ValueError) as exc:
-                events.append(
-                    OrchestrationEvent(
-                        EventKind.WORKER_FAILED, assignment.worker_id, str(exc)
+            attempt = 1
+            while True:
+                result = self._attempt(assignment, attempt, events)
+                if (
+                    result.action in RETRYABLE_ACTIONS
+                    and attempt <= self.config.max_worker_retries
+                ):
+                    events.append(
+                        OrchestrationEvent(
+                            EventKind.WORKER_RETRIED,
+                            assignment.worker_id,
+                            f"attempt {attempt} returned {result.status!r}; "
+                            f"re-running the same scope on the same budget",
+                        )
                     )
-                )
-                results.append(
-                    WorkerResult(
-                        worker_id=assignment.worker_id,
-                        concern_label=assignment.concern.label,
-                        failed=True,
-                        error=str(exc),
-                    )
-                )
-                continue
-
-            if result.exhausted:
-                events.append(
-                    OrchestrationEvent(
-                        EventKind.WORKER_BUDGET_EXHAUSTED,
-                        assignment.worker_id,
-                        f"kept {len(result.findings)} partial finding(s); no retry, "
-                        f"no fabricated finding",
-                    )
-                )
-            spent = result.usage.input_tokens + result.usage.output_tokens
-            if result.steps > assignment.budget.max_steps or spent > assignment.budget.max_tokens:
-                events.append(
-                    OrchestrationEvent(
-                        EventKind.WORKER_OVERSPENT,
-                        assignment.worker_id,
-                        f"steps {result.steps}/{assignment.budget.max_steps}, "
-                        f"tokens {spent}/{assignment.budget.max_tokens}",
-                    )
-                )
+                    attempt += 1
+                    continue
+                break
             results.append(result)
 
         critique = self.synthesis.synthesize(plan.triage.profile, results)
@@ -900,6 +1144,90 @@ class Orchestrator:
             critique=critique,
             events=tuple(events),
         )
+
+    def _attempt(
+        self,
+        assignment: ScopeAssignment,
+        attempt: int,
+        events: list[OrchestrationEvent],
+    ) -> WorkerResult:
+        """One dispatch, with every outcome turned into a recorded event.
+
+        An exception is caught and *not* retried: a worker that raises has
+        breached its contract rather than fumbled its output, and the contract
+        will be breached again on the second call for the same reason.
+        """
+        try:
+            result = self.worker.run(assignment, attempt=attempt)
+        except (ToolError, RuntimeError, ValueError) as exc:
+            events.append(
+                OrchestrationEvent(EventKind.WORKER_FAILED, assignment.worker_id, str(exc))
+            )
+            return WorkerResult(
+                worker_id=assignment.worker_id,
+                concern_label=assignment.concern.label,
+                failed=True,
+                error=str(exc),
+                status="raised",
+                attempt=attempt,
+            )
+
+        if result.attempt != attempt:
+            # The dispatch count is the orchestrator's fact, not the worker's
+            # report of it. A worker that does not echo ``attempt`` back would
+            # silently under-count retries, and the number of attempts is a
+            # denominator in every realised cost figure.
+            result = replace(result, attempt=attempt)
+
+        if result.exhausted:
+            events.append(
+                OrchestrationEvent(
+                    EventKind.WORKER_BUDGET_EXHAUSTED,
+                    assignment.worker_id,
+                    f"status {result.status or 'exhausted'!r}; kept "
+                    f"{len(result.findings)} partial finding(s), fabricated none",
+                )
+            )
+        if result.failed:
+            events.append(
+                OrchestrationEvent(
+                    EventKind.WORKER_FAILED,
+                    assignment.worker_id,
+                    f"status {result.status or 'failed'!r}: {result.error}",
+                )
+            )
+        if result.empty:
+            # Not a failure. Recorded so that "this concern was investigated and
+            # came back clean" is legible in the log rather than inferred from
+            # an absence, which is how a covered concern gets read as a gap.
+            events.append(
+                OrchestrationEvent(
+                    EventKind.WORKER_EMPTY,
+                    assignment.worker_id,
+                    "read its scope and raised nothing; concern covered, no findings",
+                )
+            )
+        if result.action == "reassign":
+            events.append(
+                OrchestrationEvent(
+                    EventKind.WORKER_REASSIGN_DECLINED,
+                    assignment.worker_id,
+                    "scope did not fit the budget; splitting it would change worker "
+                    "count after planning, so the concern is reported uncovered",
+                )
+            )
+
+        spent = result.usage.input_tokens + result.usage.output_tokens
+        if result.steps > assignment.budget.max_steps or spent > assignment.budget.max_tokens:
+            events.append(
+                OrchestrationEvent(
+                    EventKind.WORKER_OVERSPENT,
+                    assignment.worker_id,
+                    f"steps {result.steps}/{assignment.budget.max_steps}, "
+                    f"tokens {spent}/{assignment.budget.max_tokens}",
+                )
+            )
+        return result
 
 
 @dataclass(frozen=True)
@@ -920,7 +1248,44 @@ class Orchestration:
 
     @property
     def degraded_worker_count(self) -> int:
+        """Workers that ran out of allowance or broke. ``EMPTY`` is not one."""
         return sum(1 for r in self.results if r.degraded)
+
+    @property
+    def attempt_count(self) -> int:
+        """Dispatches actually made, retries included.
+
+        The denominator for any realised cost figure. ``worker_count`` is what
+        was planned; this is what ran, and after retries were adopted the two
+        are no longer the same number.
+        """
+        return sum(r.attempt for r in self.results)
+
+    @property
+    def uncovered_concerns(self) -> tuple[str, ...]:
+        """Concerns nobody reached a conclusion on: deferred, or worker-degraded.
+
+        A concern whose worker came back ``EMPTY`` is **not** here. It was
+        investigated and the answer was "nothing" — reporting it as uncovered
+        would tell a reader to go look at something that has already been looked
+        at, which is a more expensive error than it sounds.
+        """
+        return tuple(
+            [c.label for c in self.plan.deferred]
+            + [r.concern_label for r in self.results if not r.covered_its_concern]
+        )
+
+    @property
+    def mean_isolation_ratio(self) -> float | None:
+        """Measured token-level context share, or ``None`` if nobody measured.
+
+        Report it with ``n`` = the number of results that carried one. ``None``
+        is returned rather than a default, because a missing measurement and a
+        worker that saw the whole manuscript are different facts and only one of
+        them is a failure.
+        """
+        ratios = [r.isolation_ratio for r in self.results if r.isolation_ratio is not None]
+        return sum(ratios) / len(ratios) if ratios else None
 
     def events_of(self, kind: EventKind) -> tuple[OrchestrationEvent, ...]:
         return tuple(e for e in self.events if e.kind is kind)

@@ -25,7 +25,7 @@ from collections import Counter
 import pytest
 
 from adapters.fixture import FIXTURE_DRAFT_IDS, build_domain
-from harness.model import ModelResponse, ScriptedModel, Usage
+from harness.model import CallableModel, ModelResponse, ScriptedModel, ToolCall, Usage
 from harness.orchestrator import (
     ConcatSynthesis,
     Concern,
@@ -34,12 +34,14 @@ from harness.orchestrator import (
     Finding,
     Orchestrator,
     OrchestratorConfig,
+    ScopedWorkerAdapter,
     TriageResult,
     WorkerResult,
     decide_worker_count,
     heuristic_concerns,
 )
 from harness.ports import Domain, ManuscriptProfile, ToolError
+from harness.trace import RunTrace, TerminationReason
 
 # ---------------------------------------------------------------------------
 # Doubles
@@ -398,7 +400,7 @@ class ExhaustedWorker:
     def __init__(self) -> None:
         self.runs = 0
 
-    def run(self, assignment):
+    def run(self, assignment, *, attempt: int = 1):
         self.runs += 1
         return WorkerResult(
             worker_id=assignment.worker_id,
@@ -406,15 +408,24 @@ class ExhaustedWorker:
             findings=(Finding(assignment.concern.label, "partial finding"),),
             steps=assignment.budget.max_steps,
             exhausted=True,
+            status="partial",
+            action="proceed",
+            attempt=attempt,
         )
 
 
 def test_exhaustion_is_recorded_kept_partial_and_never_retried():
+    """A ``PARTIAL`` worker is weighed, not repeated.
+
+    Retry was adopted for two failure classes, and this is not one of them:
+    re-running the same scope on the same budget reproduces the same truncation.
+    """
     worker = ExhaustedWorker()
     run = orchestrator(WORKSHOP_PAPER, worker=worker).run(WORKSHOP_PAPER.draft_id)
 
     n = run.plan.worker_count
-    assert worker.runs == n, "an exhausted worker was retried; the pool no longer sums"
+    assert worker.runs == n, "a partial worker was retried; that buys the same truncation"
+    assert run.attempt_count == n
     exhaustion_events = run.events_of(EventKind.WORKER_BUDGET_EXHAUSTED)
     assert len(exhaustion_events) == n
     assert run.degraded_worker_count == n
@@ -425,19 +436,27 @@ def test_exhaustion_is_recorded_kept_partial_and_never_retried():
 
 def test_a_raising_worker_degrades_the_run_without_fabricating_a_finding():
     class BrokenWorker:
-        def run(self, assignment):
+        def __init__(self) -> None:
+            self.runs = 0
+
+        def run(self, assignment, *, attempt: int = 1):
+            self.runs += 1
             raise ToolError("the section reader is down")
 
-    run = orchestrator(POSITION_PAPER, worker=BrokenWorker()).run(POSITION_PAPER.draft_id)
+    worker = BrokenWorker()
+    run = orchestrator(POSITION_PAPER, worker=worker).run(POSITION_PAPER.draft_id)
     assert run.events_of(EventKind.WORKER_FAILED)
     assert all(r.failed and not r.findings for r in run.results)
     assert run.critique.findings == ()
     assert "uncovered" in run.critique.text
+    # An exception is a contract breach, not a fumbled output format: no retry.
+    assert worker.runs == run.plan.worker_count
+    assert set(run.uncovered_concerns) == {r.concern_label for r in run.results}
 
 
 def test_a_worker_that_overspends_is_caught_by_the_ledger():
     class GreedyWorker:
-        def run(self, assignment):
+        def run(self, assignment, *, attempt: int = 1):
             return WorkerResult(
                 worker_id=assignment.worker_id,
                 concern_label=assignment.concern.label,
@@ -473,6 +492,310 @@ def test_a_manuscript_with_no_recognisable_structure_plans_nothing_and_says_so()
     run = orchestrator(blank).run("blank")
     assert run.results == ()
     assert run.critique.findings == ()
+
+
+# ---------------------------------------------------------------------------
+# The adapter onto harness.worker
+# ---------------------------------------------------------------------------
+
+
+def worker_result(status, *, findings=(), action=None, detail=""):
+    """A real ``harness.worker.WorkerResult`` in a given status.
+
+    Built from the real types rather than a duck-typed double: the fold is the
+    one place the two halves of Phase B meet, and testing it against a stand-in
+    would leave the actual meeting point untested.
+    """
+    from harness import worker as w
+
+    scope = w.WorkerScope("w1-x", "concern", ("2 METHOD",))
+    return w.WorkerResult(
+        scope=scope,
+        status=status,
+        findings=tuple(
+            w.Finding(text=t, concern="c", worker_id="w1-x", sections=("2 METHOD",),
+                      partial=status is w.WorkerStatus.PARTIAL)
+            for t in findings
+        ),
+        context_tokens_given=w.ContextGiven(
+            system=100, task=50, tools=250, manuscript_reachable=1_200,
+            manuscript_full=12_000, tokenizer="test",
+        ),
+        trace=RunTrace(run_id="r1", domain="stub", model="test"),
+        termination=TerminationReason.MODEL_DONE,
+        action=action or w.NextAction.PROCEED,
+        failure_detail=detail,
+    )
+
+
+def test_the_status_fold_is_exactly_the_documented_table():
+    """Seven worker statuses onto three orchestrator flags, asserted one by one."""
+    from harness import worker as w
+
+    expected = {
+        w.WorkerStatus.COMPLETE: (False, False, False),
+        w.WorkerStatus.PARTIAL: (True, False, False),
+        w.WorkerStatus.EMPTY: (False, False, True),
+        w.WorkerStatus.BUDGET_EXHAUSTED: (True, False, False),
+        w.WorkerStatus.TIMED_OUT: (True, False, False),
+        w.WorkerStatus.MALFORMED: (False, True, False),
+        w.WorkerStatus.TOOL_FAILED: (False, True, False),
+    }
+    assert set(expected) == set(w.WorkerStatus), "a status was added and not folded"
+
+    plan = orchestrator(WORKSHOP_PAPER).plan(WORKSHOP_PAPER.draft_id)
+    assignment = plan.assignments[0]
+    for status, (exhausted, failed, empty) in expected.items():
+        findings = ("a finding",) if status in {w.WorkerStatus.COMPLETE, w.WorkerStatus.PARTIAL} else ()
+        folded = ScopedWorkerAdapter.translate(assignment, worker_result(status, findings=findings))
+        assert (folded.exhausted, folded.failed, folded.empty) == (exhausted, failed, empty), status
+        assert folded.status == status.value
+
+
+def test_empty_is_covered_not_degraded():
+    """The decision the whole fold turns on.
+
+    A worker that read its scope and raised nothing has answered its concern.
+    Folding that into ``failed`` would inflate the published worker-failure rate
+    with clean runs; folding it into ``exhausted`` would report an investigated
+    concern as uninvestigated. Both are invisible downstream, because the
+    finding list looks the same in all three cases.
+    """
+    from harness import worker as w
+
+    class EmptyWorker:
+        def run(self, assignment, *, attempt: int = 1):
+            return ScopedWorkerAdapter.translate(
+                assignment, worker_result(w.WorkerStatus.EMPTY)
+            )
+
+    run = orchestrator(WORKSHOP_PAPER, worker=EmptyWorker()).run(WORKSHOP_PAPER.draft_id)
+    assert run.degraded_worker_count == 0
+    # The only uncovered concerns are the ones capacity deferred before any
+    # worker ran. No worker contributed a gap by coming back clean.
+    assert set(run.uncovered_concerns) == {c.label for c in run.plan.deferred}
+    assert all(r.covered_its_concern and not r.findings for r in run.results)
+    assert len(run.events_of(EventKind.WORKER_EMPTY)) == run.plan.worker_count
+    assert "nothing to raise" in run.critique.text
+
+
+def test_the_adapter_carries_the_measured_isolation_ratio_through():
+    from harness import worker as w
+
+    plan = orchestrator(WORKSHOP_PAPER).plan(WORKSHOP_PAPER.draft_id)
+    folded = ScopedWorkerAdapter.translate(
+        plan.assignments[0], worker_result(w.WorkerStatus.COMPLETE, findings=("f",))
+    )
+    # (400 overhead + 1200 reachable) / (400 + 12000): the prompt and schema
+    # overhead is charged to both sides, which understates the saving on purpose.
+    assert folded.isolation_ratio == pytest.approx(1_600 / 12_400)
+    assert folded.findings[0].sections == ("2 METHOD",)
+    assert folded.findings[0].worker_id == "w1-x"
+
+
+def test_a_result_with_no_measurement_reports_unknown_not_one():
+    run = orchestrator(WORKSHOP_PAPER).run(WORKSHOP_PAPER.draft_id)
+    assert all(r.isolation_ratio is None for r in run.results)
+    assert run.mean_isolation_ratio is None
+
+
+# ---------------------------------------------------------------------------
+# The retry decision
+# ---------------------------------------------------------------------------
+
+
+class FumblingWorker:
+    """Malformed on the first attempt, clean on the second."""
+
+    def __init__(self, status) -> None:
+        self.status = status
+        self.attempts: list[int] = []
+
+    def run(self, assignment, *, attempt: int = 1):
+        self.attempts.append(attempt)
+        from harness import worker as w
+
+        if attempt == 1:
+            return ScopedWorkerAdapter.translate(
+                assignment, worker_result(self.status, action=w.NextAction.RETRY)
+            )
+        return ScopedWorkerAdapter.translate(
+            assignment, worker_result(w.WorkerStatus.COMPLETE, findings=("recovered",))
+        )
+
+
+@pytest.mark.parametrize("status_name", ["MALFORMED", "TIMED_OUT"])
+def test_retry_is_adopted_for_the_two_classes_a_second_attempt_can_fix(status_name):
+    from harness import worker as w
+
+    worker = FumblingWorker(getattr(w.WorkerStatus, status_name))
+    run = orchestrator(WORKSHOP_PAPER, worker=worker).run(WORKSHOP_PAPER.draft_id)
+
+    n = run.plan.worker_count
+    assert worker.attempts == [1, 2] * n
+    assert len(run.events_of(EventKind.WORKER_RETRIED)) == n
+    assert run.degraded_worker_count == 0
+    assert set(run.uncovered_concerns) == {c.label for c in run.plan.deferred}
+    # The consequence for cost: more dispatches ran than the plan priced.
+    assert run.attempt_count == 2 * n > n
+
+
+def test_retry_is_bounded_and_the_same_budget_is_re_issued():
+    """The pool arithmetic survives retry because the budget does not grow."""
+    from harness import worker as w
+
+    class AlwaysFumbling:
+        def __init__(self) -> None:
+            self.budgets = []
+
+        def run(self, assignment, *, attempt: int = 1):
+            self.budgets.append(assignment.budget)
+            return ScopedWorkerAdapter.translate(
+                assignment, worker_result(w.WorkerStatus.MALFORMED, action=w.NextAction.RETRY)
+            )
+
+    worker = AlwaysFumbling()
+    cfg = OrchestratorConfig(max_worker_retries=1)
+    run = orchestrator(WORKSHOP_PAPER, worker=worker, config=cfg).run(WORKSHOP_PAPER.draft_id)
+
+    n = run.plan.worker_count
+    assert len(worker.budgets) == 2 * n, "retry was not bounded by max_worker_retries"
+    assert len({(b.max_steps, b.max_tokens) for b in worker.budgets}) == n, (
+        "a retry was given a different budget; the planned pool no longer describes the run"
+    )
+    # Still unusable after the allowed retry: reported, not hidden.
+    assert run.degraded_worker_count == n
+
+
+def test_a_reassign_recommendation_is_declined_and_recorded():
+    """Overriding the worker in the one place its advice cannot be taken."""
+    from harness import worker as w
+
+    class StarvedWorker:
+        def run(self, assignment, *, attempt: int = 1):
+            return ScopedWorkerAdapter.translate(
+                assignment,
+                worker_result(w.WorkerStatus.BUDGET_EXHAUSTED, action=w.NextAction.REASSIGN),
+            )
+
+    run = orchestrator(THESIS, worker=StarvedWorker()).run(THESIS.draft_id)
+    n = run.plan.worker_count
+    assert len(run.events_of(EventKind.WORKER_REASSIGN_DECLINED)) == n
+    assert run.events_of(EventKind.WORKER_RETRIED) == ()
+    assert run.attempt_count == n
+    assert len(run.uncovered_concerns) == n
+
+
+# ---------------------------------------------------------------------------
+# Integration: a real Worker, end to end, through the adapter
+# ---------------------------------------------------------------------------
+
+
+def test_a_real_worker_runs_end_to_end_through_the_orchestrator():
+    """The two halves of Phase B, joined, on a real manuscript.
+
+    Deterministic despite being end-to-end: the model is a ``CallableModel``
+    that lists its sections, deliberately reaches for one it was not assigned,
+    and then reports. That middle step is the point — it asserts the isolation
+    boundary is enforced by the tool layer on the real path, not just in the
+    unit test for ``ScopedToolbox``.
+    """
+    from harness.worker import Worker
+
+    domain = build_domain()
+    draft_id = FIXTURE_DRAFT_IDS[0]
+    profile = domain.draft.profile(draft_id)
+    forbidden = "REFERENCES"
+
+    def reviewer(messages, tools):
+        turn = sum(1 for m in messages if m.get("role") == "assistant")
+        if turn == 0:
+            return ModelResponse(
+                tool_calls=(ToolCall("draft.list_sections", {}, "c0"),),
+                finish_reason="tool_calls",
+            )
+        if turn == 1:
+            return ModelResponse(
+                tool_calls=(
+                    ToolCall("draft.get_section", {"title": forbidden, "page": 1}, "c1"),
+                ),
+                finish_reason="tool_calls",
+            )
+        return ModelResponse(
+            text="FINDING: the reported gain is within the reported variance.",
+            finish_reason="stop",
+        )
+
+    orch = Orchestrator(
+        domain=domain,
+        worker=ScopedWorkerAdapter(Worker(domain, draft_id, CallableModel(reviewer))),
+        synthesis=ConcatSynthesis(),
+    )
+    run = orch.run(draft_id)
+
+    n = run.plan.worker_count
+    assert n > 1
+    assert len(run.results) == n
+    assert run.degraded_worker_count == 0
+    assert run.uncovered_concerns == ()
+    assert len(run.critique.findings) == n
+
+    # Every finding carries its provenance across the adapter boundary.
+    for finding in run.critique.findings:
+        assert finding.worker_id and finding.sections
+        assert not finding.partial
+
+    # The refusal happened, at the tool layer, on the real path.
+    refusals = sum(
+        1
+        for r in run.results
+        for call in r.trace.tool_calls()
+        if call.name == "draft.get_section" and not call.ok
+    )
+    assert refusals >= 1, "the out-of-scope read was allowed through"
+
+    ratios = [r.isolation_ratio for r in run.results]
+    assert all(x is not None and x < 1.0 for x in ratios)
+    print(
+        f"\nintegration ({draft_id}, {len(profile.section_titles)} sections): "
+        f"n={n} workers, measured isolation ratio mean "
+        f"{run.mean_isolation_ratio:.2f}, max {max(ratios):.2f} "
+        f"(whole-manuscript reviewer = 1.00), {refusals} out-of-scope refusal(s)"
+    )
+
+
+def test_the_adapter_translates_the_assignment_into_the_workers_own_types():
+    """Scope and budget cross the seam intact, including the lossy token step."""
+    from harness.worker import Worker
+
+    domain = build_domain()
+    draft_id = FIXTURE_DRAFT_IDS[0]
+    seen = []
+
+    class Recording(Worker):
+        def run(self, scope, budget, *, attempt=1):
+            seen.append((scope, budget))
+            return super().run(scope, budget, attempt=attempt)
+
+    orch = Orchestrator(
+        domain=domain,
+        worker=ScopedWorkerAdapter(
+            Recording(domain, draft_id, CallableModel(lambda m, t: ModelResponse(text="NO FINDINGS")))
+        ),
+        synthesis=ConcatSynthesis(),
+    )
+    plan = orch.plan(draft_id)
+    orch.run(draft_id)
+
+    assert len(seen) == plan.worker_count
+    for assignment, (scope, budget) in zip(plan.assignments, seen):
+        assert scope.worker_id == assignment.worker_id
+        assert scope.sections == assignment.section_titles
+        assert assignment.concern.label in scope.concern
+        assert budget.max_steps == assignment.budget.max_steps
+        # The cumulative token share becomes a window ceiling: necessary, not
+        # sufficient, which is why WORKER_OVERSPENT exists.
+        assert budget.ceiling_tokens == assignment.budget.max_tokens
 
 
 def test_an_end_to_end_run_reports_its_own_isolation_number():
