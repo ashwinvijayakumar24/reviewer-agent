@@ -26,6 +26,7 @@ and because "we checked" is worth more than silence.
 | Page size (1,500 chars) | `NoesisDraft` **subclasses** `FixtureDraft`; `PAGE_CHARS` is one constant, not two. |
 | `total_pages` arithmetic, out-of-range `ToolError` text, section-title resolution (exact → casefold → `difflib` suggestion) | Same reason: inherited method, not a copy. |
 | `ManuscriptProfile.total_tokens` conversion (chars // 4) | Inherited. |
+| `ManuscriptProfile.section_pages` (per-section read cost, `ceil(len(text) / PAGE_CHARS)`) | Inherited — `NoesisDraft` does not override `profile`, so the field is built by one expression, the same one `get_section` uses for `total_pages`. The number a planner sizes a scope by is therefore the number of reads a worker will actually make, on both arms. Asserted against `get_section` itself, not against the formula, in `tests/test_ports_conformance.py::test_section_pages_agree_with_what_get_section_actually_serves`. **Not a new difference.** It does interact with D2: GROBID's finer sectioning puts the same manuscript into more, smaller entries here. Size-aware allocation consumes the scope *total*, so the direction of effect on a budget is nil; what differs is which titles the total is spread across, which is exactly what D2 already records. |
 | Unknown-draft `ToolError` message | Inherited from `FixtureDraft` / `FixtureAnchor`. |
 | Search hit trim (`MAX_HIT_CHARS = 1200`) | `adapters/noesis/search.py` imports the fixture constant. |
 | Near-miss window search and its 0.60 ratio | `NoesisAnchor` subclasses `FixtureAnchor._best_window`. |

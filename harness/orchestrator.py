@@ -55,6 +55,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import Any, Protocol, Sequence, runtime_checkable
@@ -204,6 +205,8 @@ class EventKind(str, Enum):
     CAPACITY_BOUND = "capacity_bound"
     CONCERN_DEFERRED = "concern_deferred"
     CONCERN_DROPPED_NO_SECTIONS = "concern_dropped_no_sections"
+    CONCERN_DROPPED_UNAFFORDABLE = "concern_dropped_unaffordable"
+    WORKER_UNDERFUNDED = "worker_underfunded"
     SCOPE_TRUNCATED = "scope_truncated"
     SCOPE_NOT_ISOLATED = "scope_not_isolated"
     WORKER_BUDGET_EXHAUSTED = "worker_budget_exhausted"
@@ -716,6 +719,24 @@ class OrchestratorConfig:
 
     min_worker_tokens: int = 4_000
 
+    assumed_parallel_reads: int = 2
+    """How many ``get_section`` pages a worker is assumed to fetch per step,
+    used only by size-aware allocation.
+
+    Observed parallel tool width on the real ``gpt-5.2`` path was 1–4
+    (``docs/WORKER_YIELD.md`` §1); the one worker that finished did 3 and 4.
+    Two is deliberately at the pessimistic end of the observed range, because
+    the error is not symmetric: over-funding a worker wastes steps it does not
+    spend, while under-funding it by one step costs its entire output. A worker
+    that reads its scope in wider batches than assumed simply arrives at its
+    writing turn early."""
+
+    steps_read_overhead: int = 2
+    """The two steps that are not reading: one to ``list_sections`` and orient,
+    one to write the findings. This is the ``+ 2`` in ``ceil(pages / width) +
+    2``, and it is the term whose absence made the failure discontinuous — the
+    step the budget took away was always the writing step."""
+
     max_worker_retries: int = 1
     """At most one extra attempt, and only for the two failure classes a second
     attempt can actually fix (see ``Orchestrator.run``). One rather than two
@@ -905,6 +926,114 @@ def _largest_remainder(total: int, weights: Sequence[float], floor: int) -> list
 
 
 # ---------------------------------------------------------------------------
+# Size-aware allocation (flagged off; see SIZE_AWARE_STEP_ALLOCATION_ENV)
+# ---------------------------------------------------------------------------
+
+SIZE_AWARE_STEP_ALLOCATION_ENV = "SIZE_AWARE_STEP_ALLOCATION"
+"""Off by default. The default is the behaviour measured in
+``docs/WORKER_YIELD.md`` — a pool of 40 steps split by concern priority — and a
+head-to-head benchmark is differenced against exactly that. Changing allocation
+by default would move the system under test out from under a measurement in
+flight, which is the failure mode this repo has hit more than once. Set
+``SIZE_AWARE_STEP_ALLOCATION=1`` for the arm measured in
+``docs/WORKER_YIELD_V2.md``."""
+
+
+def size_aware_allocation_enabled() -> bool:
+    """Whether the next ``plan`` allocates steps by scope size.
+
+    Read per call rather than captured at import, so an A/B measurement can flip
+    arms inside one process without reloading the module — which is also what
+    makes the two arms share every other line of code.
+    """
+    return (os.getenv(SIZE_AWARE_STEP_ALLOCATION_ENV) or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+
+
+def required_steps(pages: int, config: OrchestratorConfig) -> int:
+    """Steps a worker needs to read ``pages`` and write one finding.
+
+    ``ceil(pages / assumed_parallel_reads) + steps_read_overhead``, floored at
+    ``min_worker_steps``. This is the requirement measured in
+    ``docs/WORKER_YIELD.md`` §2 and not a new model of anything: 30 of 30
+    workers spent exactly their allocation, and the one that finished was the
+    one whose scope fit.
+
+    A scope of unknown size (``pages == 0``, an adapter that does not publish
+    ``section_pages``) returns the floor, so an adapter without sizes degrades
+    to something no worse than the priority split rather than to zero.
+    """
+    if pages <= 0:
+        return config.min_worker_steps
+    width = max(1, config.assumed_parallel_reads)
+    return max(
+        config.min_worker_steps,
+        math.ceil(pages / width) + config.steps_read_overhead,
+    )
+
+
+def _size_aware_steps(
+    total: int,
+    requirements: Sequence[int],
+    weights: Sequence[float],
+    floor: int,
+) -> tuple[list[int], int]:
+    """Fund requirements in order, dropping the tail rather than under-funding.
+
+    Returns ``(steps, funded_count)``. ``requirements`` and ``weights`` must
+    already be in the order the caller wants them funded — the orchestrator
+    sorts by descending priority, so what gets dropped is the concern triage
+    ranked last.
+
+    **The design decision this function is.** When the pool cannot fund every
+    scope to its requirement there are two options: N workers at a fraction of
+    what they need, or fewer workers each fully funded. This picks the second,
+    and the reason is that worker yield is a step function, not a ramp. From
+    ``docs/WORKER_YIELD.md``: the loop returns on ``STEP_BUDGET`` *before*
+    issuing the model call that would have written the text, so a worker one
+    step short produces exactly what a worker five steps short produces —
+    nothing. Under a step function, ``k`` funded workers beat ``N`` at
+    ``k/N`` funding for every ``k < N``, because the second term is zero. An
+    equal-fraction split is only defensible if partial funding buys partial
+    output, and the measurement says it buys none.
+
+    The cost is real and is not hidden: the dropped concerns go into
+    ``Plan.deferred`` and therefore into ``uncovered_concerns``. Coverage is
+    traded for yield, deliberately, and the trade is visible in the accounting
+    rather than absorbed into a worker that silently returns nothing — which is
+    what the priority split was already doing, minus the honesty.
+
+    Whatever is left after every funded worker has its requirement is
+    distributed by ``weights``. That is where priority survives: it no longer
+    decides whether a worker can read at all, it buys depth above the read
+    requirement. Ties and rounding go through ``_largest_remainder`` so the pool
+    still sums exactly.
+    """
+    n = len(requirements)
+    if n == 0:
+        return [], 0
+
+    funded = n
+    while funded > 1 and sum(requirements[:funded]) > total:
+        funded -= 1
+
+    need = list(requirements[:funded])
+    if sum(need) > total:
+        # One worker whose scope is bigger than the whole pool. Hand it
+        # everything -- there is nothing better available -- and let the caller
+        # emit WORKER_UNDERFUNDED rather than pretend this is a funded plan.
+        return [max(floor, total)], 1
+
+    leftover = total - sum(need)
+    bonus = _largest_remainder(leftover, list(weights[:funded]), 0)
+    return [max(floor, need[i] + bonus[i]) for i in range(funded)], funded
+
+
+# ---------------------------------------------------------------------------
 # The orchestrator
 # ---------------------------------------------------------------------------
 
@@ -1050,12 +1179,62 @@ class Orchestrator:
             )
 
         cap = max(1, int(cfg.max_scope_fraction * section_count))
-        steps = _largest_remainder(
-            cfg.total_worker_steps, [c.priority for c in chosen], cfg.min_worker_steps
-        )
-        tokens = _largest_remainder(
-            cfg.total_worker_tokens, [c.priority for c in chosen], cfg.min_worker_tokens
-        )
+
+        # The sections each chosen worker will actually be given, decided before
+        # allocation so that a scope is sized on what will be read rather than
+        # on what triage asked for. The SCOPE_TRUNCATED event is still emitted
+        # in the assignment loop below, so the event order is unchanged.
+        final_sections = [c.section_titles[:cap] for c in chosen]
+
+        if size_aware_allocation_enabled():
+            requirements = [
+                required_steps(profile.pages_for(s), cfg) for s in final_sections
+            ]
+            steps, funded = _size_aware_steps(
+                cfg.total_worker_steps,
+                requirements,
+                [c.priority for c in chosen],
+                cfg.min_worker_steps,
+            )
+            if funded < len(chosen):
+                for concern, need in zip(chosen[funded:], requirements[funded:]):
+                    events.append(
+                        OrchestrationEvent(
+                            EventKind.CONCERN_DROPPED_UNAFFORDABLE,
+                            concern.label,
+                            f"needs {need} steps; pool {cfg.total_worker_steps} "
+                            f"funds {funded} worker(s) adequately. An under-funded "
+                            "worker is cut off before it writes anything, so this "
+                            "is dropped rather than everyone being starved.",
+                        )
+                    )
+                deferred = deferred + tuple(chosen[funded:])
+                chosen = chosen[:funded]
+                final_sections = final_sections[:funded]
+                requirements = requirements[:funded]
+            for concern, granted, need in zip(chosen, steps, requirements):
+                if granted < need:
+                    events.append(
+                        OrchestrationEvent(
+                            EventKind.WORKER_UNDERFUNDED,
+                            concern.label,
+                            f"granted {granted} steps against a requirement of "
+                            f"{need}; its scope is larger than the whole pool",
+                        )
+                    )
+            # Tokens follow steps, not priority. A worker granted more steps is
+            # a worker that will read more text, and funding it on the priority
+            # split would relocate the bind from STEP_BUDGET onto CONTEXT_LIMIT.
+            tokens = _largest_remainder(
+                cfg.total_worker_tokens, [float(s) for s in steps], cfg.min_worker_tokens
+            )
+        else:
+            steps = _largest_remainder(
+                cfg.total_worker_steps, [c.priority for c in chosen], cfg.min_worker_steps
+            )
+            tokens = _largest_remainder(
+                cfg.total_worker_tokens, [c.priority for c in chosen], cfg.min_worker_tokens
+            )
 
         assignments = []
         for i, concern in enumerate(chosen):

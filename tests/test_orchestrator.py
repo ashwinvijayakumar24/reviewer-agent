@@ -870,33 +870,192 @@ def test_the_default_step_pool_funds_a_full_slate_above_the_read_requirement():
     )
 
 
-def test_step_allocation_is_blind_to_scope_size():
-    """A known defect, asserted so that fixing it is visible.
+# ---------------------------------------------------------------------------
+# Step allocation: the priority split, and the size-aware split behind its flag
+# ---------------------------------------------------------------------------
 
-    Budget is split by concern *priority* and never looks at how much text the
-    scope contains, so two workers with the same priority and wildly different
-    scopes are funded identically. That is why the same concerns came back empty
-    on every manuscript in the yield measurement: the concern whose rule
-    keywords select ABSTRACT and CONCLUSION gets the smallest budget and the
-    only scope that fits inside it.
+LOPSIDED = ManuscriptProfile(
+    draft_id="lopsided",
+    title="lopsided",
+    section_titles=("ABSTRACT", "1 METHOD", "2 EXPERIMENTS", "REFERENCES"),
+    total_tokens=20_000,
+    reference_count=20,
+    section_pages={"ABSTRACT": 1, "1 METHOD": 11, "2 EXPERIMENTS": 11, "REFERENCES": 3},
+)
 
-    The fix needs per-section sizes on ``ManuscriptProfile`` -- the orchestrator
-    is forbidden from reading manuscript text and ``StubDraft`` above enforces
-    it -- so it is out of scope here. When that lands, this test should flip to
-    asserting the opposite and its docstring should go with it.
-    """
-    p = profile("lopsided", ["ABSTRACT", "1 METHOD", "2 EXPERIMENTS", "REFERENCES"], 20_000)
-    equal_priority = (
-        Concern("short_scope", "one short section", 0.7, ("ABSTRACT",)),
-        Concern("long_scope", "two long sections", 0.7, ("1 METHOD", "2 EXPERIMENTS")),
-    )
-    orch = orchestrator(p)
+LOPSIDED_CONCERNS = (
+    Concern("short_scope", "one short section", 0.7, ("ABSTRACT",)),
+    Concern("long_scope", "two long sections", 0.7, ("1 METHOD", "2 EXPERIMENTS")),
+)
+
+
+def _planned_steps(p, concerns, config=None):
+    orch = orchestrator(p, config=config)
     orch.triage = lambda draft_id: (  # type: ignore[assignment]
-        TriageResult(profile=p, concerns=equal_priority),
+        TriageResult(profile=p, concerns=tuple(concerns)),
         [],
     )
-    steps = {a.concern.label: a.budget.max_steps for a in orch.plan(p.draft_id).assignments}
-    assert steps["short_scope"] == steps["long_scope"], (
-        "allocation has become scope-aware; update docs/WORKER_YIELD.md and "
-        f"invert this assertion. Got {steps}."
+    plan = orch.plan(p.draft_id)
+    return plan, {a.concern.label: a.budget.max_steps for a in plan.assignments}
+
+
+def test_step_allocation_is_blind_to_scope_size(monkeypatch):
+    """The defect, and its fix, pinned in one place.
+
+    **Flag off** — the shipped default, and the arm every committed benchmark
+    was measured against: budget is split by concern *priority* and never looks
+    at how much text the scope contains, so two workers with the same priority
+    and wildly different scopes are funded identically. That is the defect
+    ``docs/WORKER_YIELD.md`` names, and it stays pinned here because the
+    head-to-head numbers in ``BENCHMARKS.md`` are numbers about *this*
+    allocation. If this half ever fails, those numbers stopped describing the
+    system.
+
+    **Flag on** (``SIZE_AWARE_STEP_ALLOCATION=1``, measured in
+    ``docs/WORKER_YIELD_V2.md``): the 22-page scope is funded above the 1-page
+    scope, because the requirement is ``ceil(pages / width) + 2`` and priority
+    only distributes what is left over.
+    """
+    monkeypatch.delenv("SIZE_AWARE_STEP_ALLOCATION", raising=False)
+    _, blind = _planned_steps(LOPSIDED, LOPSIDED_CONCERNS)
+    assert blind["short_scope"] == blind["long_scope"], (
+        "the default allocation has become scope-aware without the flag; the "
+        f"committed benchmarks no longer describe it. Got {blind}."
     )
+
+    monkeypatch.setenv("SIZE_AWARE_STEP_ALLOCATION", "1")
+    _, sized = _planned_steps(LOPSIDED, LOPSIDED_CONCERNS)
+    assert sized["long_scope"] > sized["short_scope"], (
+        f"size-aware allocation did not follow scope size. Got {sized}."
+    )
+
+
+def test_size_aware_allocation_funds_the_measured_read_requirement(monkeypatch):
+    """Every funded worker gets ``ceil(pages / width) + 2`` or better.
+
+    That expression is not a guess: 30 of 30 workers in ``docs/WORKER_YIELD.md``
+    spent exactly their allocation, and the single one that produced findings
+    was the single one whose scope fit inside its budget.
+    """
+    from harness.orchestrator import required_steps
+
+    monkeypatch.setenv("SIZE_AWARE_STEP_ALLOCATION", "1")
+    plan, _ = _planned_steps(LOPSIDED, LOPSIDED_CONCERNS)
+    cfg = OrchestratorConfig()
+    for a in plan.assignments:
+        pages = LOPSIDED.pages_for(a.section_titles)
+        need = required_steps(pages, cfg)
+        assert a.budget.max_steps >= need, (
+            f"{a.worker_id}: {a.budget.max_steps} steps against a {pages}-page "
+            f"scope needing {need}"
+        )
+
+
+def test_a_pool_that_cannot_fund_everyone_funds_fewer_workers_fully(monkeypatch):
+    """The real design decision, asserted.
+
+    Given a pool too small for every scope, the choice is N under-funded workers
+    or fewer fully-funded ones. Worker yield is a step function — the loop
+    returns on ``STEP_BUDGET`` before the model call that writes the text, so a
+    worker one step short produces exactly what a worker five steps short
+    produces, namely nothing — so N at 60% funding is worth zero where N-1 at
+    100% is not. This asserts the planner takes that trade, and that it books
+    the cost honestly in ``deferred`` (and therefore in ``uncovered_concerns``)
+    rather than hiding it in a worker that comes back silent.
+    """
+    from harness.orchestrator import required_steps
+
+    monkeypatch.setenv("SIZE_AWARE_STEP_ALLOCATION", "1")
+    tight = OrchestratorConfig(total_worker_steps=18, total_worker_tokens=40_000)
+    concerns = (
+        Concern("big_a", "long", 0.9, ("1 METHOD",)),
+        Concern("big_b", "long", 0.8, ("2 EXPERIMENTS",)),
+        Concern("small", "short", 0.4, ("ABSTRACT",)),
+    )
+    needs = [required_steps(LOPSIDED.pages_for(c.section_titles), tight) for c in concerns]
+    plan, steps = _planned_steps(LOPSIDED, concerns, config=tight)
+    print(f"\ntight pool=18, requirements={needs}, granted={steps}")
+
+    assert len(plan.assignments) < len(concerns), (
+        f"pool of 18 funded all {len(concerns)} concerns; requirements were {needs}"
+    )
+    for a in plan.assignments:
+        need = required_steps(LOPSIDED.pages_for(a.section_titles), tight)
+        assert a.budget.max_steps >= need, f"{a.worker_id} under-funded: {steps}"
+    dropped = {c.label for c in plan.deferred}
+    assert dropped, "a dropped concern must land in deferred, not vanish"
+    assert "big_a" not in dropped, "the highest-priority concern must survive"
+    kinds = [e.kind for e in plan.events]
+    assert kinds.count(EventKind.CONCERN_DROPPED_UNAFFORDABLE) == len(dropped)
+    assert sum(steps.values()) <= tight.total_worker_steps
+
+
+def test_size_aware_allocation_still_spends_the_whole_pool(monkeypatch):
+    """Leftover above the requirements is priority-weighted, not discarded.
+
+    Priority is kept as the *secondary* term rather than dropped: it no longer
+    decides whether a worker can read at all, it buys depth once every funded
+    worker can. Dropping it entirely would throw away triage's ranking at the
+    one moment it is actionable.
+    """
+    monkeypatch.setenv("SIZE_AWARE_STEP_ALLOCATION", "1")
+    cfg = OrchestratorConfig()
+    concerns = (
+        Concern("high", "high priority, short scope", 1.0, ("ABSTRACT",)),
+        Concern("low", "low priority, short scope", 0.1, ("REFERENCES",)),
+    )
+    _, steps = _planned_steps(LOPSIDED, concerns, config=cfg)
+    assert sum(steps.values()) == cfg.total_worker_steps, (
+        f"pool of {cfg.total_worker_steps} not spent exactly: {steps}"
+    )
+    assert steps["high"] > steps["low"], (
+        f"priority no longer breaks the leftover; got {steps}"
+    )
+
+
+def test_size_aware_worker_count_is_still_not_a_constant(
+    monkeypatch, fixture_profiles
+):
+    """If size-aware allocation collapses worker count, the headline claim dies.
+
+    Phase B's first claim is that worker count is decided at runtime and is not
+    a constant. An allocator that drops the tail until everything fits could
+    quietly turn every manuscript into a one-worker run, taking the claim with
+    it. Same corpus as ``test_worker_count_is_not_a_constant``, with the flag
+    on, and measuring the *planned* count rather than the policy's ``N``.
+    """
+    monkeypatch.setenv("SIZE_AWARE_STEP_ALLOCATION", "1")
+    corpus = list(SYNTHETIC) + list(fixture_profiles)
+    counts = Counter()
+    for p in corpus:
+        concerns = heuristic_concerns(p)
+        if not concerns:
+            continue
+        plan, _ = _planned_steps(p, concerns)
+        counts[len(plan.assignments)] += 1
+    print(
+        f"\nsize-aware planned worker counts (n={sum(counts.values())} manuscripts): "
+        f"{dict(sorted(counts.items()))}"
+    )
+    assert len(counts) > 1, (
+        f"size-aware allocation collapsed worker count to a constant: {dict(counts)}"
+    )
+
+
+def test_size_aware_allocation_degrades_to_the_floor_without_sizes(monkeypatch):
+    """An adapter that publishes no ``section_pages`` must not be funded at zero.
+
+    ``section_pages`` is optional on the port, and an empty mapping means "this
+    adapter does not know", never "every section is free". The fallback is
+    ``min_worker_steps`` plus the priority-weighted leftover — no worse than the
+    flag-off split, which is the only safe direction for a field a third-party
+    adapter may not implement.
+    """
+    monkeypatch.setenv("SIZE_AWARE_STEP_ALLOCATION", "1")
+    sizeless = profile("sizeless", ["ABSTRACT", "1 METHOD", "2 EXPERIMENTS"], 12_000)
+    assert sizeless.section_pages == {}
+    cfg = OrchestratorConfig()
+    plan, steps = _planned_steps(sizeless, heuristic_concerns(sizeless), config=cfg)
+    assert plan.assignments
+    assert min(steps.values()) >= cfg.min_worker_steps
+    assert sum(steps.values()) == cfg.total_worker_steps

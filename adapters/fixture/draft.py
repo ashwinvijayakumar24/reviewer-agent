@@ -80,6 +80,15 @@ class FixtureDraft:
             has_figures="figure" in manuscript.full_text.lower(),
             has_tables="table" in manuscript.full_text.lower(),
             reference_count=manuscript.reference_count,
+            # Per-section read cost, in this adapter's own pages. Computed with
+            # the identical expression ``get_section`` uses for ``total_pages``,
+            # so a planner sizing a scope and a worker paging through it are
+            # never working from two different numbers. Structure, not text --
+            # it says how long a section is, never what it says.
+            section_pages={
+                section.title: max(1, math.ceil(len(section.text) / PAGE_CHARS))
+                for section in sections
+            },
             extra={
                 "venue": manuscript.venue,
                 "section_count": len(sections),

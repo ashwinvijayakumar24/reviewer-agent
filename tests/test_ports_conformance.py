@@ -68,6 +68,38 @@ def test_get_section_is_paginated(domain: Domain):
     assert page.page == 1
 
 
+def test_section_pages_agree_with_what_get_section_actually_serves(domain: Domain):
+    """The profile's size must be the reader's size, not an estimate of it.
+
+    ``ManuscriptProfile.section_pages`` exists so a planner can size a scope
+    without reading it. That is only sound if the number it reads is the same
+    number of ``get_section`` calls the worker will have to make -- an
+    independently derived estimate would put planner and reader on two different
+    scales and reintroduce the under-funding the field was added to fix.
+    """
+    from adapters.fixture import FIXTURE_DRAFT_IDS
+
+    draft_id = FIXTURE_DRAFT_IDS[0]
+    profile = domain.draft.profile(draft_id)
+    titles = domain.draft.list_sections(draft_id)
+    assert set(profile.section_pages) == set(titles), (
+        "every addressable section must be sized, and nothing else"
+    )
+    for title in titles:
+        served = domain.draft.get_section(draft_id, title, page=1).total_pages
+        assert profile.section_pages[title] == served, (
+            f"{title}: profile says {profile.section_pages[title]} pages, "
+            f"get_section serves {served}"
+        )
+    assert profile.total_pages == sum(profile.section_pages.values())
+    assert profile.pages_for(titles[:2]) == sum(
+        profile.section_pages[t] for t in titles[:2]
+    )
+    assert profile.pages_for(["no such section"]) == 0, (
+        "an unknown title must read as unknown, never as free"
+    )
+
+
 def test_unknown_section_error_names_the_alternatives(domain: Domain):
     """An error message is a prompt. It must tell the model what to do next."""
     from adapters.fixture import FIXTURE_DRAFT_IDS

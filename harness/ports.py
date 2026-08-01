@@ -35,7 +35,7 @@ Design rules these Protocols encode, each of which is measured later:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Protocol, Sequence, runtime_checkable
+from typing import Mapping, Protocol, Sequence, runtime_checkable
 
 
 class ToolError(Exception):
@@ -154,7 +154,40 @@ class ManuscriptProfile:
     has_figures: bool = False
     has_tables: bool = False
     reference_count: int = 0
+    section_pages: Mapping[str, int] = field(default_factory=dict)
+    """How many ``DraftPort.get_section`` pages each section costs to read.
+
+    Keyed by the same title ``get_section`` takes, valued in the adapter's own
+    page size -- ``ceil(len(text) / PAGE_CHARS)``, the identical arithmetic
+    ``get_section`` uses to compute ``total_pages``. Not a byte count and not a
+    token count: the unit is the one the reader spends steps in, so a planner
+    can say "this scope is 14 reads" without converting through anything.
+
+    **A size is not text.** The orchestrator is forbidden -- by design and by
+    ``StubDraft.get_section`` in ``tests/test_orchestrator.py`` -- from reading
+    the manuscript, and this field does not relax that: a page count is
+    structure, on exactly the same footing as ``section_titles`` and
+    ``total_tokens``, which have always been here. It exists because step
+    allocation that is blind to how much text a scope contains funds a worker
+    that cannot finish reading, which measured out as 29 of 30 workers producing
+    nothing (``docs/WORKER_YIELD.md``).
+
+    Empty is a legal value and means "this adapter does not know", not "every
+    section is zero pages". Consumers must treat an absent key as unknown and
+    fall back, never as free.
+    """
+
     extra: dict[str, object] = field(default_factory=dict)
+
+    @property
+    def total_pages(self) -> int:
+        """Pages across the whole manuscript, or 0 when sizes are unknown."""
+        return sum(self.section_pages.values())
+
+    def pages_for(self, titles: Sequence[str]) -> int:
+        """Pages in a scope. Unknown titles contribute 0, so a caller that
+        cares about the difference must check ``section_pages`` itself."""
+        return sum(int(self.section_pages.get(t, 0)) for t in titles)
 
 
 # ---------------------------------------------------------------------------
