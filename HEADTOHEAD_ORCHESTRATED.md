@@ -25,6 +25,30 @@ costs less.**
 | unverified-quote rate | 0.2679 (n=56) | **0.0805 (n=236)** | 0.0000 (n=82), *by construction* |
 | wall clock per manuscript | 12.7 s (n=12) | **59.6 s (n=12)** | 74.1 s (n=6) |
 
+> ↻ **Corrected 2026-08-01 — every recall row above is at the uncalibrated
+> `COS_THRESHOLD = 0.55`.** The table is unchanged and reproduces; setting
+> `NOESIS_MATCH_COS_THRESHOLD=0.55` restores the lineage.
+>
+> That threshold has now been calibrated on **n = 266** hand-labelled pairs:
+> its prefilter recall is **0.202** [0.081, 0.424], against **0.842** [0.625,
+> 0.945] at the adopted **0.44**. The re-baseline (Noesis ceiling corpus, 201
+> findings, 212 units, `ceiling.jsonl` config hash `06723c2f759c246a`) gives
+> the **DAG 61 ± 7 of 212** and the **single agent 24 ± 3**, against 31 and 12
+> at 0.55; against the **76 defect-addressable** units, **29 ± 3 (38.2%)** and
+> **12 ± 2 (15.8%)**, up from 18.4% and 7.9%. **The pipeline did not change.
+> Only the measurement did.**
+>
+> **The orchestrated column has not been re-baselined**, and this is the honest
+> gap in this correction: the orchestrated arm's findings are not in the ceiling
+> corpus, so `19 of 212` remains a 0.55-era number. It therefore **cannot** be
+> compared against the `61`/`24` above, and neither can the 1.37× or the
+> `p ≈ 0.59`. Everything this file concludes is a comparison *within* one
+> threshold and survives intact; what does not survive is quoting `19 of 212` as
+> a current absolute. Bands are `ceil(10%)` of the count, from judge
+> run-to-run variance (κ(judge, judge) = 0.75–0.85 vs κ(judge, hand) = 0.647).
+>
+> Source: Noesis `scripts/eval/ceiling/CALIBRATION.md` and `CEILING.md`.
+
 The gap the first head-to-head published — **7.87×** on the per-run mean, **2 of
 212 units against 21** — becomes **1.37×** and **19 against 21**. The
 severity-weighted recall difference between the orchestrated agent and the DAG
@@ -276,6 +300,16 @@ those concerns is not in the 0.0362.
 ---
 
 ## 5. Is the matcher's prefilter doing this? (`M2`)
+
+> ↻ **Corrected 2026-08-01: `M2` was not a confound to be bounded — it was a
+> defect.** This section reads the 0.45 column as a *relaxation*. Calibration on
+> **n = 266** hand-labelled pairs puts 0.45 on the **0.43–0.47 plateau** of
+> defensible operating points and 0.55 nowhere near it (recall 0.202
+> [0.081, 0.424] vs 0.819 [0.599, 0.932]). **The `at 0.45` rows below are the
+> closer of the two to the truth**, and the deployed value has since moved to
+> **0.44**. The section's conclusion — the prefilter does not change the
+> ordering — holds; its framing of which column is the sensitivity check is
+> backwards.
 
 `HEADTOHEAD.md` §5's sensitivity, re-run on this arm. Prefilter relaxed from
 0.55 to **0.45**, confirmation prompt unchanged, both arms pooled over all of

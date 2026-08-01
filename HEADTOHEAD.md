@@ -8,6 +8,37 @@
 
 ## The verdict, first
 
+> ↻ **Corrected 2026-08-01 — the verdict stands, the numbers under it do not.**
+> Every recall figure in this file was produced at `COS_THRESHOLD = 0.55`, a
+> value `match.py` shipped with next to a comment specifying a calibration study
+> that was never run. **Everything below this box reproduces exactly** from the
+> committed rows; nothing is deleted, and setting
+> `NOESIS_MATCH_COS_THRESHOLD=0.55` reproduces the lineage.
+>
+> The study has now been run at **n = 266** hand-labelled pairs. **0.55's
+> prefilter recall is 0.202** [0.081, 0.424], against **0.842** [0.625, 0.945]
+> at the calibrated **0.44** now adopted. §5 below treats the prefilter as a
+> *threat to be bounded* and relaxes it to 0.45 as a sensitivity check; that
+> instinct was right and the check under-sold it — 0.45 was not a relaxation,
+> it was approximately the correct operating point, and 0.55 was the artefact.
+>
+> Re-baselined at 0.44 on the ceiling corpus (201 findings, 212 units, 3
+> manuscripts, `ceiling.jsonl` config hash `06723c2f759c246a`):
+>
+> | of 212 | 0.55 | **0.44** | of the **76** addressable |
+> |---|---:|---:|---|
+> | DAG | 31 | **61 ± 7** | 14 (18.4%) → **29 ± 3 (38.2%)** |
+> | agent | 12 | **24 ± 3** | 6 (7.9%) → **12 ± 2 (15.8%)** |
+> | union | 41 | **77 ± 8** | 19 (25.0%) → **37 ± 4 (48.7%)** |
+>
+> **The pipeline did not change. Only the measurement did — and the ordering,
+> the ratio, and the verdict survive it.** The DAG still matches ~2.5× the
+> agent's units. Bands are `ceil(10%)` of the count, from judge run-to-run
+> variance (κ(judge, judge) = 0.75–0.85 vs κ(judge, hand) = 0.647). These counts
+> are on a different corpus from this file's and under a different config hash;
+> **they are never differenced against the rows below.** Source:
+> Noesis `scripts/eval/ceiling/CALIBRATION.md` and `CEILING.md`.
+
 **The agent loses.** On severity-weighted recall against 212 human review units,
 Noesis's 18-node DAG beats this repository's agent by **7.9× on the per-run mean**
 (0.0496, n=6 runs, against 0.0063, n=12 runs) and by **8.3× pooled**
@@ -230,6 +261,21 @@ searched.**
 ---
 
 ## 5. Is the matcher's prefilter doing this?
+
+> ↻ **Corrected 2026-08-01: yes, more than this section concluded.** The
+> sensitivity check below is described as a *relaxation* to 0.45, framed as
+> giving the agent "five times as many chances". Calibration on **n = 266**
+> hand-labelled pairs says otherwise: 0.45 sits on the **0.43–0.47 plateau** of
+> defensible operating points and 0.55 does not — 0.55's prefilter recall is
+> **0.202** [0.081, 0.424] against 0.45's 0.819 [0.599, 0.932] and 0.44's 0.842
+> [0.625, 0.945]. The "relaxed" column was closer to correct than the headline
+> column. `COS_THRESHOLD` is now **0.44**
+> (`NOESIS_MATCH_COS_THRESHOLD=0.55` reproduces this section).
+>
+> The conclusion this section reaches — *the prefilter does not change the
+> ordering* — is unchanged and is confirmed by the re-baseline in the box at the
+> head of this file (DAG 61 ± 7, agent 24 ± 3 of 212). What is wrong is only the
+> word "relaxed" and the implication that 0.55 was the neutral choice.
 
 The single largest threat to the headline: the DAG's findings are **3× longer**
 than the agent's (mean 643 characters against 214, because Noesis's

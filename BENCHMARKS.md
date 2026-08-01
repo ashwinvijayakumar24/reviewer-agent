@@ -83,6 +83,31 @@ segmentation would move every recall number computed against these labels.
 All three manuscripts were rejected. These are 212 concerns from reviews that
 did not recommend acceptance.
 
+> ↻ **Corrected 2026-08-01 — the warning above ("a different segmentation would
+> move every recall number") was right, and it has now been quantified.** All
+> 212 units were hand-labelled into a taxonomy
+> (Noesis `scripts/eval/ceiling/CEILING.md`, **n = 212, not a sample**):
+>
+> - **76 (35.8%) are defect-addressable** — findable by reading the manuscript.
+> - **27 (12.7%) are segmentation fragments** the atomiser manufactured, which
+>   no system can match: *"This will add more strength to the paper."*,
+>   *"The authors should square these two facts."* One is a verbatim quote of
+>   the manuscript with no critique attached at all.
+> - The remainder need domain expertise (27), need literature (21), are requests
+>   with no defect attached (34), or are copyedits (23).
+>
+> **`n = 212` is a corpus size, not a recall denominator.** Every figure computed
+> against it in this file — `label_overlap_proxy` included — is deflated by a
+> population that is unmatchable by construction. Both denominators are
+> published together from here on: **all 212 and the addressable 76.** Quoting
+> only the flattering one is denominator shopping.
+>
+> Separately, the matcher's `COS_THRESHOLD` moved **0.55 → 0.44** on 2026-08-01,
+> calibrated at **n = 266** hand-labelled pairs (`CALIBRATION.md`); 0.55's
+> prefilter recall was **0.202** [0.081, 0.424]. **No table in this file
+> changes** — nothing here runs the matcher, `label_overlap_proxy` is lexical
+> Jaccard. It bears on §6.1 and §6.2 below, and on `HEADTOHEAD.md`.
+
 ### Two things that had to be fixed before any of this counted
 
 1. **A label leak in the profile** (fixed in `0ee82d5`). `ManuscriptProfile.extra`
@@ -620,6 +645,24 @@ Stated plainly, with the reason.
    whole project. Not run: `adapters/noesis` landed during this measurement wave
    and pointing a paid sweep at a moving adapter would have produced numbers
    that describe neither version.
+
+   > ↻ **Corrected 2026-08-01.** Both items above have since been measured, and
+   > both were then re-measured once the matcher was calibrated.
+   >
+   > §6.1: semantic matching against the labels is `scripts/eval/match.py` — an
+   > embedding prefilter plus a `gpt-5.2` confirmation. It was run
+   > (`HEADTOHEAD.md`), and its prefilter threshold turned out to be an
+   > uncalibrated guess: **0.55, prefilter recall 0.202** [0.081, 0.424] at
+   > **n = 266** hand-labelled pairs. Calibrated to **0.44** (recall **0.842**
+   > [0.625, 0.945]).
+   >
+   > §6.2: the head-to-head ran. Re-baselined at the calibrated threshold, of
+   > 212 units the DAG matches **61 ± 7** and the single agent **24 ± 3**; of the
+   > **76 defect-addressable** units, **29 ± 3 (38.2%)** and **12 ± 2 (15.8%)** —
+   > up from 18.4% and 7.9% at 0.55. **The pipeline did not change; only the
+   > measurement did.** Bands are `ceil(10%)` of the count and come from the
+   > confirmation judge's disagreement with *itself* (κ(judge, judge) =
+   > 0.75–0.85 against κ(judge, hand) = 0.647), not from sampling error.
 
 3. **Whether the residual 19-of-30 exhaustion is fixable by allocation rather
    than by funding.** §4.6: the fix is size-aware allocation and it needs

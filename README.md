@@ -20,6 +20,48 @@ were published, including the one that lost.
 | unverified-quote rate | 0.2679 | **0.0805** | 0.0000 *by construction* |
 | wall clock / manuscript | 12.74 s | 59.6 s | 74.08 s |
 
+> ↻ **Corrected 2026-08-01 — the two recall rows above were measured at an
+> uncalibrated matcher threshold and understate every arm.** The table is
+> unchanged: those runs happened, and their config hashes pin them to
+> `scripts/eval/match.py:COS_THRESHOLD = 0.55`.
+>
+> That threshold shipped with a source comment specifying a calibration study
+> that was never run. It has now been run at **n = 266** hand-labelled pairs.
+> **0.55 scores prefilter recall 0.202** [0.081, 0.424] — four in five true
+> matches never reached the confirmation judge — against **0.842** [0.625,
+> 0.945] at the adopted **0.44**. It was also *worse than 0.60 on precision*, so
+> it was indefensible from either direction.
+>
+> **Of 212 units, 76 are addressable. At a calibrated threshold the DAG matches
+> 29 ± 3 and the agent 12 ± 2, i.e. 38% and 16% of the addressable subset — up
+> from 18% and 8% under an uncalibrated threshold that was never validated. The
+> pipeline did not change.**
+>
+> Against **all 212** the same run reads DAG **61 ± 7 (28.8%)**, single agent
+> **24 ± 3 (11.3%)**, union **77 ± 8 (36.3%)**. Both denominators travel
+> together: 27 of the 212 are segmentation fragments no system can match, and
+> quoting only the flattering one is denominator shopping. Bands are `ceil(10%)`
+> of the count and come from the confirmation judge's disagreement **with
+> itself** — κ(judge, judge) = 0.75–0.85 against κ(judge, hand) = 0.647; four
+> judgements of the same 80 pairs gave 10/13/13/10 positives. **No unit count
+> here is quotable to the integer.**
+>
+> Three limits on this correction. The **orchestrated** arm was not re-baselined
+> — its findings are not in the ceiling corpus — so its `19` stays a 0.55-era
+> number and is not comparable to the `61`/`24` above. The re-baseline is
+> distinct-unit counts on the ceiling corpus (201 findings pooled over every
+> recorded run), not severity-weighted per-run recall on this table's corpus;
+> **the two are never differenced.** And the ordering does not change: the DAG
+> still matches ~2.5× the single agent's units.
+>
+> Caveat 2 below is the one that moves: calibrated, the union misses **63.7% of
+> all 212** and **51.3% of the 76 addressable**, not 94%. The conclusion it
+> supports — this is not yet a useful reviewer — is unchanged.
+>
+> Derivation and intervals: Noesis `scripts/eval/ceiling/CALIBRATION.md`;
+> taxonomy and the 76: `scripts/eval/ceiling/CEILING.md`; the re-baseline row:
+> `ceiling.jsonl`, config hash `06723c2f759c246a`.
+
 **Orchestrated, the agent reaches recall indistinguishable from the DAG's**
 (Welch t = 0.57, df = 7.3, **p ≈ 0.59**) at **2.53× lower cost per verified
 finding**. As a single actor it lost by 7.87×. The architecture did not lose —
