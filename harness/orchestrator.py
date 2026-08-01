@@ -587,6 +587,13 @@ class ScopedWorkerAdapter:
         Static and separate from ``run`` so the fold can be tested against a
         constructed result without standing up a loop, and so a different worker
         implementation that produces the same shape can reuse it.
+
+        ``quote`` is carried through and never synthesised here. It is the only
+        field on a ``Finding`` that synthesis can check without reading the
+        manuscript, so a translation step that drops it leaves ``anchor.verify``
+        with nothing to check on the real path while every hand-constructed
+        finding in a test still carries one -- an inert verifier that measures
+        as working.
         """
         status = _value(result.status)
         findings = tuple(
@@ -594,6 +601,7 @@ class ScopedWorkerAdapter:
                 concern=assignment.concern.label,
                 text=f.text,
                 section=f.sections[0] if len(f.sections) == 1 else None,
+                quote=getattr(f, "quote", None),
                 worker_id=f.worker_id,
                 sections=tuple(f.sections),
                 partial=f.partial,

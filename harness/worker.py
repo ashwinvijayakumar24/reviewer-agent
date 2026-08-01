@@ -264,6 +264,15 @@ class Finding:
     question a reader of the final review asks, and reconstructing it by joining
     against the orchestrator's assignment table is a join that will eventually
     be wrong.
+
+    ``quote`` is the one part of a finding that is decidable from outside the
+    worker's context: ``anchor.verify`` answers "are these words on the page"
+    with a substring search and no model call. It is optional, and the option is
+    the point -- a worker required to produce a quote for every finding produces
+    an invented quote for the findings it could not ground, which is precisely
+    the failure the verifier exists to catch. ``None`` means "this worker did
+    not offer an anchor", which synthesis treats differently from a quote that
+    failed to verify.
     """
 
     text: str
@@ -271,6 +280,7 @@ class Finding:
     worker_id: str
     sections: tuple[str, ...]
     partial: bool = False
+    quote: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -279,6 +289,7 @@ class Finding:
             "worker_id": self.worker_id,
             "sections": list(self.sections),
             "partial": self.partial,
+            "quote": self.quote,
         }
 
 
@@ -583,6 +594,19 @@ establish it -- not only at the end. You may be stopped before you finish, and a
 you have already written down is kept while an unwritten one is lost.
 
 FINDING: <one specific, checkable problem, in one sentence>
+QUOTE: <the words from your assigned sections that show it, copied exactly>
+
+The QUOTE line is optional and belongs on the line immediately after its FINDING. \
+Copy it character for character from text you actually read -- a whole clause or \
+sentence, specific enough that it could only have come from this paper. A handful \
+of common words is not a quote and will not ground anything. One quote per line \
+and one line per finding: two passages joined on one QUOTE line is not text that \
+appears anywhere in the paper, and it will fail the check.
+
+Omit the QUOTE line entirely when you cannot copy one. A finding with no quote is \
+still a finding and is reported as such; a quote you reconstruct from memory or \
+paraphrase will be checked against the manuscript, fail, and take its finding down \
+with it. Never write a QUOTE line for words you did not read.
 
 If you read your sections and there is nothing worth raising, reply with exactly:
 NO FINDINGS
@@ -591,7 +615,14 @@ Do not summarise the paper. Do not rate it. Do not report a problem you could no
 against text you actually read."""
 
 _FINDING_PREFIX = "finding:"
+_QUOTE_PREFIX = "quote:"
 _NO_FINDINGS = "no findings"
+
+#: Surrounding pairs stripped off a QUOTE line before it reaches ``anchor.verify``.
+#: Models wrap quotations in quotation marks roughly half the time and the marks
+#: are not in the manuscript's normalised text, so leaving them on would fail
+#: verifications for a typographic reason and make the fabrication rate a lie.
+_QUOTE_WRAPPERS = (('"', '"'), ("'", "'"), ("“", "”"), ("‘", "’"))
 
 
 # ---------------------------------------------------------------------------
@@ -832,8 +863,8 @@ class Worker:
 
     # -- output parsing -----------------------------------------------------
 
-    def _raw_findings(self, trace: RunTrace) -> list[str]:
-        """``FINDING:`` lines from every assistant turn, in order, deduped.
+    def _raw_findings(self, trace: RunTrace) -> list[tuple[str, str | None]]:
+        """``FINDING:``/``QUOTE:`` pairs from every assistant turn, deduped.
 
         Every turn and not only the last one, because a worker that is stopped
         by its budget never gets to write a summary -- and "partial findings are
@@ -841,26 +872,57 @@ class Worker:
         recorded. The prompt asks for findings as they are established for
         exactly this reason.
 
+        The quote is carried on its own line, attached to the FINDING line above
+        it, rather than as a delimited field on the FINDING line itself. Two
+        reasons, both about what a model actually emits: a quote is arbitrary
+        manuscript prose and will contain any in-line delimiter one could pick
+        (dashes, pipes, colons and brackets are all in these fixtures), whereas a
+        line-start prefix cannot collide with prose that is being copied out of a
+        paragraph; and an optional trailing field on a required line is the
+        format models half-fill, while an optional whole line is one they either
+        write or omit. A ``QUOTE:`` line with no FINDING above it is dropped
+        rather than guessed at.
+
         Deduplication is exact-text and order-preserving. A model that restates
         the same finding on three turns has produced one finding, and counting
         it three times would inflate the per-worker yield that the whole cost
-        comparison divides by.
+        comparison divides by. The one thing a restatement may add is a quote:
+        the natural worker trajectory is to write a finding down, ground it with
+        ``anchor.verify``, then repeat it with the quote attached, and dropping
+        the second copy wholesale would discard the anchor the worker went and
+        got. So a later restatement fills in a missing quote and never replaces
+        one already recorded.
         """
-        seen: set[str] = set()
-        out: list[str] = []
+        index_of: dict[str, int] = {}
+        out: list[list[Any]] = []
         texts = [step.text for step in trace.steps]
         if trace.final_text and (not texts or texts[-1] != trace.final_text):
             texts.append(trace.final_text)
+        last = -1
         for text in texts:
             for line in (text or "").splitlines():
                 stripped = line.strip().lstrip("-*• ").strip()
-                if not stripped.casefold().startswith(_FINDING_PREFIX):
-                    continue
-                body = stripped[len(_FINDING_PREFIX) :].strip()
-                if body and body not in seen:
-                    seen.add(body)
-                    out.append(body)
-        return out
+                folded = stripped.casefold()
+                if folded.startswith(_FINDING_PREFIX):
+                    body = stripped[len(_FINDING_PREFIX) :].strip()
+                    if not body:
+                        continue
+                    if body in index_of:
+                        last = index_of[body]
+                        continue
+                    index_of[body] = len(out)
+                    last = len(out)
+                    out.append([body, None])
+                elif folded.startswith(_QUOTE_PREFIX):
+                    quote = _unwrap(stripped[len(_QUOTE_PREFIX) :].strip())
+                    if quote and last >= 0 and out[last][1] is None:
+                        out[last][1] = quote
+                    last = -1
+                elif stripped:
+                    # Any other prose ends the pair; a QUOTE line two paragraphs
+                    # below its finding is not an attribution anyone can audit.
+                    last = -1
+        return [(text, quote) for text, quote in out]
 
     def _findings(
         self, trace: RunTrace, scope: WorkerScope, *, partial: bool
@@ -872,14 +934,30 @@ class Worker:
                 worker_id=scope.worker_id,
                 sections=scope.sections,
                 partial=partial,
+                quote=quote,
             )
-            for text in self._raw_findings(trace)
+            for text, quote in self._raw_findings(trace)
         )
 
 
 # ---------------------------------------------------------------------------
 # Token helpers -- the denominator of the isolation ratio
 # ---------------------------------------------------------------------------
+
+
+def _unwrap(quote: str) -> str:
+    """Strip one matching pair of quotation marks, and nothing else.
+
+    One pair, not repeated stripping, and no punctuation trimming: everything
+    inside the marks is what the worker claims it read, and silently editing it
+    before ``anchor.verify`` sees it would mean the harness, not the worker,
+    decided what was verbatim.
+    """
+    quote = quote.strip()
+    for opening, closing in _QUOTE_WRAPPERS:
+        if len(quote) >= 2 and quote.startswith(opening) and quote.endswith(closing):
+            return quote[1:-1].strip()
+    return quote
 
 
 def _section_text(domain: Domain, draft_id: str, title: str) -> str:

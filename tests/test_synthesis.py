@@ -527,3 +527,119 @@ def test_measured_rates_over_the_fixture_corpus(domain):
             "should be reported as such, not tuned until it looks useful."
         )
     assert totals["corroborated"] > 0
+
+
+# ---------------------------------------------------------------------------
+# The standing guard
+# ---------------------------------------------------------------------------
+
+
+def test_the_real_worker_path_delivers_quotes_and_verification_runs(domain):
+    """The guard against an inert verifier, asserted as a property of the path.
+
+    Every other test in this file hands ``VerifyingSynthesis`` a ``Finding``
+    constructed by hand, and a hand-constructed finding always carries whatever
+    quote the test wrote on it. The real path is worker prompt -> ``FINDING:``
+    parser -> ``harness.worker.Finding`` -> ``ScopedWorkerAdapter.translate`` ->
+    ``orchestrator.Finding`` -> here, and for as long as any link in it dropped
+    the quote, this module performed zero verifications on every real run while
+    the fixture-constructed tests reported a verification rate of 0.50. The
+    published figure described the fixtures, not the system.
+
+    So this drives the whole chain with a model that does what the prompt asks
+    -- read the assigned section, copy a clause out of what came back -- and
+    asserts the two properties that were false: the quote-carrying population is
+    non-empty, and verification actually ran. Written against the properties
+    rather than against the fields that happened to be missing, so the next way
+    to break the chain fails here too.
+    """
+    from harness.model import CallableModel, ToolCall
+    from harness.orchestrator import ScopedWorkerAdapter
+    from harness.worker import Worker, WorkerBudget, WorkerScope
+
+    profile = domain.draft.profile(DRAFT)
+    titles = profile.section_titles[:2]
+
+    def read_then_quote(messages, tools):
+        """Read the section, then quote a clause out of what the tool returned."""
+        returned = [m["content"] for m in messages if m.get("role") == "tool"]
+        if not returned:
+            # Read what this worker was assigned, off its own task message. A
+            # stand-in that reaches for a title from outside its scope gets a
+            # refusal back and would then "quote" the refusal.
+            task = next(m["content"] for m in messages if m.get("role") == "user")
+            assigned = next(
+                line[2:].strip() for line in task.splitlines() if line.startswith("- ")
+            )
+            return ModelResponse(
+                text="reading my section",
+                tool_calls=(
+                    ToolCall(
+                        name="draft.get_section",
+                        arguments={"title": assigned, "page": 1},
+                        call_id="c1",
+                    ),
+                ),
+            )
+        # The observation renders the section page around its text; a real model
+        # copies out of the prose, so the stand-in does too rather than slicing
+        # blindly across the wrapper and grounding on nothing.
+        body = " ".join(str(returned[-1]).split("\n", 1)[-1].split())
+        clause = " ".join(body.split(" ")[4:24])
+        return ModelResponse(
+            text=(
+                "FINDING: the section asserts this without support.\n"
+                f"QUOTE: {clause}\n"
+                "FINDING: and a second issue I could not anchor anywhere."
+            ),
+            finish_reason="stop",
+        )
+
+    model = CallableModel(read_then_quote)
+    assignments = [
+        _assignment(worker_id=f"w{n}", draft_id=DRAFT, concern_label=f"c{n}", titles=(title,))
+        for n, title in enumerate(titles, start=1)
+    ]
+    results = [
+        ScopedWorkerAdapter.translate(
+            assignment,
+            Worker(domain, DRAFT, model).run(
+                WorkerScope(assignment.worker_id, assignment.concern.label, (title,)),
+                WorkerBudget(max_steps=4),
+            ),
+        )
+        for assignment, title in zip(assignments, titles)
+    ]
+
+    quoted = [f for r in results for f in r.findings if f.quote]
+    total = [f for r in results for f in r.findings]
+    assert quoted, (
+        "no finding reached synthesis carrying a quote, so anchor.verify has "
+        "nothing to check and this module is inert on the real path"
+    )
+
+    report = VerifyingSynthesis(domain.anchor).synthesize(profile, results).report
+    assert report.verification_candidates == len(quoted)
+    assert report.verifications > 0, (
+        "quotes reached synthesis but no verification ran; the only external "
+        "check this module performs did not happen"
+    )
+    assert report.verified_ok > 0, "a clause copied verbatim out of the section did not verify"
+    print(
+        f"\nreal path: {len(quoted)}/{len(total)} findings carried a quote, "
+        f"{report.verifications} verification(s) run, {report.verified_ok} confirmed"
+    )
+
+
+def _assignment(*, worker_id, draft_id, concern_label, titles):
+    from harness.orchestrator import Concern, ScopeAssignment
+    from harness.orchestrator import WorkerBudget as OrchestratorBudget
+
+    return ScopeAssignment(
+        worker_id=worker_id,
+        draft_id=draft_id,
+        concern=Concern(concern_label, "rationale", 0.5, titles),
+        section_titles=titles,
+        budget=OrchestratorBudget(max_steps=4, max_tokens=8_000),
+        manuscript_section_count=8,
+    )

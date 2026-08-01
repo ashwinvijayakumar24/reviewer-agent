@@ -534,3 +534,203 @@ def test_result_serialises_with_the_isolation_number_and_the_status(domain, scop
     assert payload["findings"] == []
     assert payload["context_tokens_given"]["tokenizer"]
     assert 0.0 < payload["context_tokens_given"]["isolation_ratio"] < 1.0
+
+
+# ---------------------------------------------------------------------------
+# The quote line
+#
+# ``VerifyingSynthesis`` grounds a finding by handing its ``quote`` to
+# ``anchor.verify``. That is its only external check. Before these tests the
+# worker prompt never asked for a quote and ``Finding`` had nowhere to put one,
+# so the real path produced zero quote-carrying findings and the verifier
+# performed zero verifications on every run -- while every hand-constructed
+# finding in ``test_synthesis.py`` carried a quote and made it look alive.
+#
+# The contract is a whole optional line rather than a delimited field on the
+# FINDING line, and these tests are written against that choice: a quote is
+# copied manuscript prose and will contain any in-line delimiter one could pick,
+# while a line-start prefix cannot collide with the text being copied.
+# ---------------------------------------------------------------------------
+
+
+def test_a_quote_line_is_parsed_and_attached_to_the_finding_above_it(domain, scope):
+    result = worker(
+        domain,
+        ScriptedModel(
+            [
+                says(
+                    "FINDING: the background omits the closest prior method.\n"
+                    "QUOTE: existing methods are mainly divided into two categories"
+                )
+            ]
+        ),
+    ).run(scope, WorkerBudget())
+    (finding,) = result.findings
+    assert finding.text == "the background omits the closest prior method."
+    assert finding.quote == "existing methods are mainly divided into two categories"
+    assert result.as_dict()["findings"][0]["quote"] == finding.quote
+
+
+def test_a_finding_without_a_quote_is_still_a_finding(domain, scope):
+    """The graceful-degradation half of the contract, and the load-bearing half.
+
+    Requiring a quote per finding would make the model invent one for every
+    finding it could not ground -- the exact failure ``anchor.verify`` exists to
+    catch. ``quote=None`` is a distinct fact from a quote that failed to verify,
+    and synthesis routes them differently.
+    """
+    result = worker(
+        domain,
+        ScriptedModel([says("FINDING: no ablation isolates the proposed component.")]),
+    ).run(scope, WorkerBudget())
+    (finding,) = result.findings
+    assert finding.quote is None
+    assert result.status is WorkerStatus.COMPLETE
+
+
+def test_quotes_are_matched_per_finding_not_pooled(domain, scope):
+    result = worker(
+        domain,
+        ScriptedModel(
+            [
+                says(
+                    "FINDING: first problem.\n"
+                    "QUOTE: the first quoted clause from the section\n"
+                    "FINDING: second problem, ungrounded.\n"
+                    "FINDING: third problem.\n"
+                    "QUOTE: the third quoted clause from the section"
+                )
+            ]
+        ),
+    ).run(scope, WorkerBudget())
+    assert [(f.text, f.quote) for f in result.findings] == [
+        ("first problem.", "the first quoted clause from the section"),
+        ("second problem, ungrounded.", None),
+        ("third problem.", "the third quoted clause from the section"),
+    ]
+
+
+def test_a_quote_containing_delimiters_survives_intact(domain, scope):
+    """Why the contract is a line and not a field.
+
+    Every in-line delimiter a format could have picked -- colon, dash, pipe,
+    bracket -- occurs in manuscript prose, so any of them would have truncated
+    this quote and turned a verbatim anchor into a near miss.
+    """
+    messy = "we optimise J(x; theta) -- see Eq. 3 | subject to: t in [0, T]"
+    result = worker(
+        domain, ScriptedModel([says(f"FINDING: the objective is underspecified.\nQUOTE: {messy}")])
+    ).run(scope, WorkerBudget())
+    assert result.findings[0].quote == messy
+
+
+def test_surrounding_quotation_marks_are_stripped(domain, scope):
+    """Models wrap quotations about half the time; the marks are not in the text.
+
+    Leaving them on would fail verifications for a typographic reason and make
+    the fabrication rate report paraphrase where there was none.
+    """
+    for wrapped, expected in [
+        ('"a full clause copied from the paper"', "a full clause copied from the paper"),
+        ("“a full clause copied from the paper”", "a full clause copied from the paper"),
+        ("'a full clause copied from the paper'", "a full clause copied from the paper"),
+    ]:
+        result = worker(
+            domain, ScriptedModel([says(f"FINDING: an issue.\nQUOTE: {wrapped}")])
+        ).run(scope, WorkerBudget())
+        assert result.findings[0].quote == expected
+
+
+def test_a_quote_line_with_no_finding_above_it_is_dropped(domain, scope):
+    """An unattached quote is not a finding and must not manufacture one."""
+    result = worker(
+        domain,
+        ScriptedModel(
+            [
+                says(
+                    "QUOTE: an orphan quote with nobody to ground\n"
+                    "FINDING: the claim rests on an unstated assumption."
+                )
+            ]
+        ),
+    ).run(scope, WorkerBudget())
+    (finding,) = result.findings
+    assert finding.quote is None
+
+
+def test_prose_between_a_finding_and_its_quote_breaks_the_attachment(domain, scope):
+    """Attribution has to be auditable by reading two adjacent lines."""
+    result = worker(
+        domain,
+        ScriptedModel(
+            [
+                says(
+                    "FINDING: the bound is asserted, not proved.\n"
+                    "I will now check the appendix for a proof.\n"
+                    "QUOTE: some words that are not this finding's evidence"
+                )
+            ]
+        ),
+    ).run(scope, WorkerBudget())
+    assert result.findings[0].quote is None
+
+
+def test_a_restatement_fills_in_a_missing_quote_but_never_replaces_one(domain, scope):
+    """The trajectory the prompt actually produces.
+
+    A worker writes a finding down as it establishes it, grounds it with
+    ``anchor.verify``, then restates it with the quote attached. Deduplicating
+    the restatement wholesale would throw away the anchor the worker spent a
+    step going to get -- so a later copy may add a quote and may never overwrite
+    one already recorded.
+    """
+    def notes(text: str, name: str, **arguments: Any) -> ModelResponse:
+        """A turn that says something *and* keeps going, as a real worker does."""
+        return dataclasses.replace(call(name, **arguments), text=text)
+
+    result = worker(
+        domain,
+        ScriptedModel(
+            [
+                notes(
+                    "FINDING: the closest prior method is not compared against.",
+                    "anchor.verify",
+                    quote="existing methods are mainly divided",
+                ),
+                notes(
+                    "FINDING: the closest prior method is not compared against.\n"
+                    "QUOTE: the grounded clause found by the anchor check\n"
+                    "FINDING: a second, already-grounded issue.\n"
+                    "QUOTE: the first quote for the second finding",
+                    "draft.list_sections",
+                ),
+                says(
+                    "FINDING: a second, already-grounded issue.\n"
+                    "QUOTE: a later, different quote that must not win"
+                ),
+            ]
+        ),
+    ).run(scope, WorkerBudget(max_steps=6))
+    assert [(f.text, f.quote) for f in result.findings] == [
+        (
+            "the closest prior method is not compared against.",
+            "the grounded clause found by the anchor check",
+        ),
+        ("a second, already-grounded issue.", "the first quote for the second finding"),
+    ]
+
+
+def test_the_system_prompt_asks_for_a_quote_and_says_it_is_optional(domain):
+    """The contract has to be *asked for*, which is the defect this fixes.
+
+    Asserted as two properties rather than as prompt wording: the worker must
+    request the QUOTE line, and it must tell the model that omitting it is
+    allowed. Drop the first and the verifier goes inert again; drop the second
+    and the model fabricates a quote for every ungrounded finding.
+    """
+    from harness.worker import _SYSTEM
+
+    assert "QUOTE:" in _SYSTEM
+    lowered = _SYSTEM.lower()
+    assert "optional" in lowered
+    assert "omit" in lowered

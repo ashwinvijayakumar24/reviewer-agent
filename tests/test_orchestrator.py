@@ -809,3 +809,32 @@ def test_an_end_to_end_run_reports_its_own_isolation_number():
         f"{run.plan.mean_context_share:.2f}, "
         f"{len(run.critique.findings)} findings"
     )
+
+
+def test_the_adapter_carries_the_quote_across_the_seam():
+    """The one field synthesis can check from outside a worker's context.
+
+    ``VerifyingSynthesis`` grounds a finding by handing ``Finding.quote`` to
+    ``anchor.verify``; it has no other external check. This translation dropped
+    the quote, so the real path delivered zero quote-carrying findings and the
+    verifier performed zero verifications on every run while hand-constructed
+    findings in the synthesis tests still carried quotes. Asserted as a property
+    of the fold -- every quote in, the same quote out, and ``None`` preserved as
+    ``None`` rather than becoming an empty string that reads as a quote.
+    """
+    from dataclasses import replace as dc_replace
+
+    from harness import worker as w
+
+    plan = orchestrator(WORKSHOP_PAPER).plan(WORKSHOP_PAPER.draft_id)
+    result = worker_result(w.WorkerStatus.COMPLETE, findings=("grounded", "ungrounded"))
+    quotes = ("a full clause copied out of the method section", None)
+    result = dc_replace(
+        result,
+        findings=tuple(
+            dc_replace(f, quote=q) for f, q in zip(result.findings, quotes)
+        ),
+    )
+
+    folded = ScopedWorkerAdapter.translate(plan.assignments[0], result)
+    assert tuple(f.quote for f in folded.findings) == quotes
