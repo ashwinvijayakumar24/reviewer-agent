@@ -613,6 +613,7 @@ it never truncates.
 | Phase B #1 | **discarded** — killed to add worker-status diagnostics | $0.3408 |
 | Phase B #2 | complete, 12 orchestrations at pool 24 | $1.0150 |
 | Matched comparison (§4.5) | complete, 12 single-agent runs + 12 orchestrations at pool 40 | $2.1599 |
+| MCP transport benchmark (§8) | complete, 4 repeats — **no model is called** | $0.0000 |
 | **Total actual spend** | | **$8.5973** |
 
 Of that, **$7.2538** is attributable to rows that survive in the sinks
@@ -708,6 +709,10 @@ Stated plainly, with the reason.
    gates and per-resource authorization; writing a blob through an authorized
    client is an authorized API call, not sandboxing.
 
+10. **Anything about MCP beyond one stdio transport on one laptop.** §8 measures
+    the protocol's price; §8.6 lists what that measurement does not establish,
+    and the list is longer than the result.
+
 ---
 
 ## 7. Notes for anyone reproducing this
@@ -743,3 +748,257 @@ is checked before each request and recorded after it — the only ordering that
 cannot overspend by one call at the boundary. It raises; it never truncates,
 because truncating silently changes the `n` behind every number the run
 produces.
+
+---
+
+## 8. What the MCP layer costs
+
+`mcp_server/` exposes the same five read-only tools over the Model Context
+Protocol on stdio. That is a claim about *reach*, and reach is worth nothing
+until somebody prices it. This section prices it: the added latency of putting a
+JSON-RPC framing and a pipe between the loop and the toolbox, and the token
+delta of MCP's tool envelope against the provider envelope already measured in
+§3.6.
+
+Nothing here calls a model. The measurement is a transport measurement, and it
+is **new work with a new sink** — no figure in §§1–7 is restated, adjusted or
+re-derived, and this section's rows carry their own config hash and are never
+differenced against any other section's.
+
+| | |
+|---|---|
+| Model | **none** — `model_name = "none (transport benchmark; no model is called)"`. Zero model calls, so zero spend and zero unpriced calls |
+| Adapter | `adapters/fixture` — offline, no network. `eval/bench_mcp.py:assert_offline` refuses any other adapter at runtime and re-checks that `cite.check` reports `cost_usd == 0.0` before timing it |
+| Control arm | `Toolbox.invoke(ToolCall(...))`, in-process |
+| MCP arm | the identical call through `mcp_server/client.py` to a real `python -m mcp_server --adapter fixture` subprocess over pipes |
+| Tokenizer | `tiktoken` `cl100k_base` (`TokenCounter.backend = tiktoken:cl100k_base`), `tiktoken` 0.13.0 |
+| Hardware | Apple Silicon arm64, macOS 15.6.1 (`macOS-15.6.1-arm64-arm-64bit-Mach-O`), Python 3.13.7, `mcp` SDK 2.0.0 — **a laptop, not an isolated machine** |
+| Fixture bundle | manuscript `10eQ4Cfh8p`, `descriptions=v2` on both arms |
+| Sample size | 200 measured paired calls per tool per arm per repeat; 20 warmup calls discarded per tool per arm; 10 startup measurements per repeat; **4 repeats** across 2 separate process launches |
+| Sinks | `eval/results/mcp_transport.jsonl` (4 records, one config hash `b6ff00c69385cd69`) — tracked, 0 skipped lines, **0 unpriced calls** |
+| Spend | **$0.0000.** Not "under budget" — structurally zero: there is no model port bound anywhere in `eval/bench_mcp.py` |
+
+Reproduce with:
+
+```bash
+.venv/bin/python -m eval.bench_mcp --dry-run     # measures, prints, writes nothing
+.venv/bin/python -m eval.bench_mcp               # appends one row per repeat
+```
+
+### 8.1 The two arms are the same call
+
+Before any latency number means anything, the arms have to be doing the same
+thing. They are built by the same function (`mcp_server.server.build_toolbox`)
+with the same adapter, the same `draft_id` and the same descriptions version,
+and on **every** measured iteration the two results are compared byte-for-byte.
+
+| | n | value |
+|---|---:|---:|
+| `identical_output_rate:_all`, each repeat | 1,000 | **1.0000** |
+| repeats at 1.0000 | 4 | 4 |
+
+4,000 paired calls, zero disagreements. If the transport had altered a single
+response the benchmark would be comparing two different operations, and
+`tests/test_bench_mcp.py::test_the_two_arms_produce_identical_output` fails the
+build when it does.
+
+**Three things still differ between the arms, and none of them is transport.**
+They are named rather than hidden, and all three inflate the MCP side, so the
+figures below are an **upper bound** on the protocol's own cost:
+
+1. The MCP arm's toolbox lives in a second interpreter with its own fixture
+   bundle and its own caches. Warmup absorbs the load cost; it does not make two
+   processes share a page cache.
+2. The MCP arm additionally runs `mcp_server.server.tool_result` — an
+   `_is_empty` check and a `CallToolResult` construction. That is work MCP
+   requires, so it is inside the number deliberately.
+3. `HarnessMCPClient` hands each call to a background thread over an
+   `asyncio.Queue`. That is this repo's *synchronous façade*, not the protocol;
+   a host already inside an event loop would not pay it.
+
+Calls are **paired**: on each iteration the control call and the MCP call run
+back-to-back, so thermal and background-load drift hits both arms equally
+instead of landing on whichever arm ran second.
+
+### 8.2 Per-call latency
+
+Milliseconds. Percentiles are nearest-rank, so every value is one that actually
+occurred. Each cell is the **range across the 4 repeats** — n = 200 measured
+calls per arm per repeat, 800 per arm per tool in total. The range *is* the
+noise estimate; see §8.3.
+
+| Tool | n (per repeat, per arm) | control p50 | MCP p50 | **added p50** | control p95 | MCP p95 | control p99 | MCP p99 | MCP ÷ control, p50 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `draft.list_sections` | 200 | 0.035–0.036 | 0.613–0.652 | **0.576–0.616** | 0.040–0.044 | 0.704–0.735 | 0.044–0.051 | 0.821–0.935 | ~17.8× |
+| `draft.get_section` | 200 | 0.059–0.062 | 0.637–0.679 | **0.576–0.618** | 0.066–0.070 | 0.696–0.750 | 0.072–0.077 | 0.836–0.864 | ~10.7× |
+| `lit.search` | 200 | 0.268–0.275 | 0.848–0.883 | **0.571–0.612** | 0.302–0.322 | 0.951–1.117 | 0.330–0.374 | 1.038–1.528 | ~3.2× |
+| `cite.check` | 200 | 0.977–1.022 | 1.647–1.697 | **0.627–0.702** | 1.069–1.103 | 1.890–1.932 | 1.120–1.181 | 1.991–2.075 | ~1.66× |
+| `anchor.verify` | 200 | 4.292–4.590 | 5.075–5.364 | **0.624–0.794** | 4.469–4.949 | 5.448–6.235 | 4.553–5.651 | 5.579–6.783 | ~1.17× |
+| **pooled** | **1,000** | 0.268–0.275 | 0.849–0.885 | **0.582–0.632** | 4.354–4.715 | 5.202–5.655 | 4.469–4.949 | 5.448–6.235 | — |
+
+Means and extremes, same 4 repeats:
+
+| | n (per repeat) | control mean | MCP mean | **added mean** | added p95 | control min–max | MCP min–max |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| pooled | 1,000 | 1.132–1.208 | 1.807–1.874 | **0.614–0.697** | 0.831–0.990 | 0.034 / 4.573–8.238 | 0.578–0.610 / 5.929–20.770 |
+
+**The result: MCP costs a flat ~0.6 ms per call, and it is flat.** The added
+p50 sits in 0.571–0.618 ms for four of the five tools and 0.624–0.794 ms for the
+fifth, while the underlying tools differ in cost by **~125×** (`draft.list_sections`
+at 0.036 ms against `anchor.verify` at 4.4 ms). That is the signature of a fixed
+per-message cost — serialise, write to a pipe, read, validate, deserialise,
+twice — and not of a cost proportional to payload size. The pooled percentiles
+in the last row are over a mixture of five tools whose costs span two orders of
+magnitude, so pooled p95/p99 is essentially "`anchor.verify`"; the pooled figure
+worth quoting is the **paired added** distribution, which is not a mixture.
+
+Two consequences, and they point in opposite directions:
+
+- **As a multiplier it is brutal.** `draft.list_sections` gets ~18× slower.
+  Anything that treats a tool call as a cheap in-process function call — a tight
+  retrieval loop, a per-token check — should not be behind MCP.
+- **As a per-run cost it is irrelevant on this workload.** §2 measures 2,751
+  tool calls over 240 runs = **11.5 calls/run**. At the worst observed added
+  p50, 11.5 × 0.632 ms ≈ **7.3 ms per run**, against a measured **12.74 s** of
+  wall clock per manuscript (README, n=12) — about **0.06%**. The model's
+  latency is four orders of magnitude larger than the transport's.
+
+The `anchor.verify` MCP maxima of 19.3 ms and 20.8 ms (2 of 4 repeats) are the
+only samples far off the distribution; the corresponding control maxima in those
+repeats are 8.2 ms and 5.9 ms. They are single-sample scheduler or GC events on
+a laptop with other things running. They are published rather than trimmed —
+no sample was excluded from any figure in this section — and they are the reason
+p99 is reported alongside p50.
+
+### 8.3 Is the effect bigger than the noise?
+
+This ran on a laptop, twice, at 2 repeats each. The between-repeat spread is the
+honest noise floor:
+
+| Metric | n (per repeat) | repeats | min | max | spread | added p50 (pooled) ÷ spread |
+|---|---:|---:|---:|---:|---:|---:|
+| `added_p50_ms:_all` | 1,000 | 4 | 0.582 | 0.632 | **0.050** | ~12× |
+| `added_mean_ms:_all` | 1,000 | 4 | 0.614 | 0.697 | 0.083 | ~8× |
+| `added_p95_ms:_all` | 1,000 | 4 | 0.831 | 0.990 | 0.159 | — |
+| `control_p50_ms:_all` | 1,000 | 4 | 0.268 | 0.275 | 0.007 | — |
+| `mcp_p50_ms:_all` | 1,000 | 4 | 0.849 | 0.885 | 0.036 | — |
+| `control_p99_ms:_all` | 1,000 | 4 | 4.469 | 4.949 | 0.479 | — |
+| `mcp_p99_ms:_all` | 1,000 | 4 | 5.448 | 6.235 | 0.787 | — |
+
+**The spread does not swamp the effect.** The added p50 is ~0.6 ms and moves by
+0.05 ms between repeats — the effect is about **12× the run-to-run spread**, so
+"MCP adds roughly half a millisecond per call on this machine" is a real
+measurement and not noise. The claim that *is* noise-limited is any attempt to
+resolve differences *within* the added figures: the 0.571 ms for `lit.search`
+and the 0.627 ms for `cite.check` are 0.056 ms apart against a 0.050 ms spread,
+so **the per-tool ordering of the added cost is not established.** All that is
+established is that it is flat to within the noise.
+
+The tail statistics are worse behaved, as expected: `mcp_p99` moves 0.787 ms
+between repeats, which is larger than the entire effect being measured. **p99
+differences between the arms are not resolvable at 4 repeats on this hardware**
+and should be read as "the tails are of similar magnitude", nothing finer.
+
+### 8.4 Server startup — a different claim, reported separately
+
+Spawn a Python interpreter, import the harness, bind the fixture domain,
+complete the `initialize` handshake. A host pays this **once per server**, and
+folding it into a per-call figure would inflate the per-call number by ~750×.
+
+| Metric | n (per repeat) | repeats | min | max |
+|---|---:|---:|---:|---:|
+| `server_startup_p50_ms` | 10 | 4 | 441.1 | 490.1 |
+| `server_startup_mean_ms` | 10 | 4 | 442.8 | 492.0 |
+| `server_startup_min_ms` | 10 | 4 | 438.4 | 448.0 |
+| `server_startup_max_ms` | 10 | 4 | 457.5 | 614.7 |
+
+**~0.45 s, one time.** Set against §2's 11.5 calls per run, a *cold* MCP server
+used for exactly one manuscript costs ~450 ms of startup against ~7 ms of
+per-call overhead — i.e. the handshake is **~98% of the total protocol cost of a
+single run**, and per-call latency is the wrong thing to optimise for that usage
+pattern. It is also almost entirely interpreter startup and harness import
+rather than protocol: that decomposition was **not measured**.
+
+### 8.5 The tool catalogue is *cheaper* over MCP
+
+The catalogue is re-sent on every model turn, so its size is the one MCP cost
+that recurs per turn rather than per call. Counted the same way §3.6 counts it —
+`json.dumps(schema, sort_keys=True)` through `TokenCounter` — so these are
+comparable to the published 558/1,546 figures rather than a second methodology.
+Deterministic: identical in all 4 repeats.
+
+| Tool | n | provider envelope (`lit.search`) | provider envelope (`lit__search`) | MCP envelope | Δ vs published | Δ envelope only |
+|---|---:|---:|---:|---:|---:|---:|
+| `draft.list_sections` | 1 | 143 | 144 | 135 | −8 | −9 |
+| `anchor.verify` | 1 | 279 | 280 | 271 | −8 | −9 |
+| `draft.get_section` | 1 | 326 | 327 | 318 | −8 | −9 |
+| `cite.check` | 1 | 389 | 390 | 381 | −8 | −9 |
+| `lit.search` | 1 | 409 | 410 | 401 | −8 | −9 |
+| **total** | **5** | **1,546** | **1,551** | **1,506** | **−40** | **−45** |
+
+`n = 1` on the per-tool rows is not a shortcut. A token count of a fixed string
+is one deterministic observation, not a sample; borrowing the latency arm's
+`n = 200` would dress a constant up as a measurement.
+
+**Three columns, because a two-column delta would confound two changes.** MCP's
+envelope is flat — `{name, description, inputSchema}` — against the provider's
+nested `{"type": "function", "function": {...}}`, which is worth **−9 tokens per
+tool**. Separately, MCP carries the `__` wire spelling, worth **+1 token per
+tool** (§3.6, §7 — and the provider catalogue *as it actually goes on the wire*
+already pays that +5, which is why the middle column exists). Net: **−8 per
+tool, −40 per catalogue.**
+
+Per turn that is **−40 tokens**, or **−2.6%** of the v2 catalogue. Multiplying by
+a turn count taken from this repo's own data rather than invented —
+`steps_to_completion_mean = 8.11` for the `ceiling_32000` / `descriptions=v2`
+arm, **n = 36**, read out of `eval/results/phase_a.jsonl` by
+`eval.bench_mcp.turns_per_run` — gives **−324 tokens per run**, against the
+40,761 tokens/run that arm actually spent (§3.6): **−0.8%.**
+
+**The honest headline is that the protocol envelope does not cost catalogue
+tokens.** It saves a rounding error. Any argument for or against MCP has to be
+made on other grounds, because this one is not a cost.
+
+Note the scope: this measures the **catalogue**, which is what MCP's `tools/list`
+and a provider's `tools=[...]` both carry. It does **not** measure the per-call
+JSON-RPC framing (`jsonrpc`, `id`, `method`, `params`), which is bytes on a pipe
+and never enters the model's context window at all.
+
+### 8.6 Not measured
+
+This is a stdio transport, on one laptop, against a fixture adapter, driven by a
+benchmark harness. Specifically, **none of the following is established by
+anything above**:
+
+1. **Any network transport.** HTTP/SSE and streamable-HTTP are the transports an
+   MCP server is usually *deployed* on, and they add TLS, a socket, and a hop
+   whose latency is a property of somebody's network. The ~0.6 ms figure is a
+   local-pipe figure and does not transfer to a networked server by any factor
+   given here.
+2. **Concurrent clients.** One client, one server, strictly serial calls. Nothing
+   here says what happens under two hosts, under interleaved requests, or under
+   an in-flight cancellation. The server holds one `Toolbox` bound to one
+   manuscript and has never been exercised concurrently.
+3. **Real model turns.** No model is called anywhere in this section. The claim
+   "0.06% of a run's wall clock" combines a measurement from *this* section with
+   a wall-clock figure from a *different* configuration (README, n=12) — it is
+   an order-of-magnitude sanity check, **not** a differenced result, and the two
+   config hashes are never subtracted.
+4. **The Noesis adapter.** `adapters/noesis` is code-complete and **has never
+   been run** under the MCP server. Under it `cite.check` is a billed model call
+   and `lit.search` is a vector query, so both the absolute latencies and the
+   ratios in §8.2 would be different numbers about a different system.
+   `assert_offline` refuses to measure it rather than producing one.
+5. **The `HarnessMCPClient` split.** How much of the ~0.6 ms is JSON-RPC
+   serialisation, how much is the pipe, and how much is this repo's own
+   thread-and-queue façade, is not decomposed. All three are inside the figure,
+   which is why it is an upper bound.
+6. **Startup decomposition.** The ~0.45 s is spawn + import + bind + handshake as
+   one quantity. How much is CPython starting and importing the harness — which
+   an MCP host does not control — is not separated out.
+7. **Larger tool sets.** Five tools. The catalogue delta is −8 tokens *per tool*,
+   so it scales linearly at this size, but nothing here says whether MCP's
+   `tools/list` stays a single message or paginates at fifty.
+8. **Any quality, capability or usability claim.** This section prices a
+   transport. It says nothing about whether exposing the harness over MCP is
+   worth doing.

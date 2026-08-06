@@ -3,7 +3,9 @@
 An autonomous manuscript-critique agent, benchmarked head-to-head against a
 hand-built 18-node review DAG on identical labels.
 
-**561 tests. Green on a fresh clone with no external dependencies.**
+**626 tests (30 skipped). Green on a fresh clone with no external dependencies** —
+the MCP surface's tests skip rather than fail when the optional `mcp` extra is
+absent.
 
 ---
 
@@ -104,6 +106,7 @@ the single-actor configuration did.
 | Loop detection: **1 of 3 channels has ever bound**; max repeated-call streak is **1** against a threshold of 3 over 270 runs | [`eval/LOOP_DETECTION.md`](eval/LOOP_DETECTION.md) |
 | The tool-description A/B: the disciplined version **lost** — 0.61 steps worse for +988 catalogue tokens | [`BENCHMARKS.md`](BENCHMARKS.md) |
 | Every behavioural difference between the two adapters, with its direction of effect | [`adapters/noesis/COMPARABILITY.md`](adapters/noesis/COMPARABILITY.md) |
+| What MCP costs: a flat **~0.6 ms per call** (n=1,000 × 4 repeats, spread 0.050 ms) and **~0.45 s once** for the handshake; the catalogue is **40 tokens cheaper**, not dearer | [`BENCHMARKS.md`](BENCHMARKS.md) §8 |
 
 Full numbers with their `n`, and everything that was **not** measured and why:
 [`BENCHMARKS.md`](BENCHMARKS.md) · [`HEADTOHEAD.md`](HEADTOHEAD.md) ·
@@ -156,6 +159,47 @@ enforced by a test, not by intent.
 pip install -e ".[dev]"
 pytest                     # green with no external anything
 ```
+
+## The same tools, over MCP
+
+`mcp_server/` serves the five read-only tools over the Model Context Protocol on
+stdio. No tool is declared there: `Toolbox.catalogue()` is read and re-enveloped,
+and a test asserts the re-envelope is lossless. `artifact.write` — the one
+side-effecting capability — is absent twice over: the server binds no artifact
+port, and the name is denied by policy. An MCP server is something a stranger
+points a host at, so the surface is read-only.
+
+MCP has three primitives, and the harness already had one of each:
+
+| Primitive | What it carries | Why that primitive |
+|---|---|---|
+| **Tools** | the five reads | the choice — which tool, what arguments, what order — is the thing under study. That is a model-invoked action |
+| **Resource** | `draft://<id>/profile` | `ManuscriptProfile` takes no arguments, costs no model call and never varies within a session. Nothing about it is a decision, so it is fetched by the application, not "called" by the model |
+| **Prompt** | `review_manuscript` | user-controlled: a human picks a manuscript. The text is `eval.run_benchmarks.SINGLE_AGENT_SYSTEM` verbatim — the exact wording every published single-agent number was measured under, so the two stay comparable |
+
+Tool names go on the wire as `lit__search`, not `lit.search`, for the reason
+[`BENCHMARKS.md`](BENCHMARKS.md) §7 already records: OpenAI rejects the dotted
+form, and a server that breaks under the most common downstream host is a server
+that works until someone plugs it in. The mapping is transport-side only and the
+registry, the traces and every published number keep the dotted name.
+
+```bash
+pip install -e ".[mcp]"
+.venv/bin/python -m mcp_server --adapter fixture     # stdio, offline, read-only
+```
+
+The `mcp` SDK is installed in this repo's `.venv` only, so use
+`.venv/bin/python` rather than a bare `python3`.
+
+**What it costs, measured** ([`BENCHMARKS.md`](BENCHMARKS.md) §8, `$0.00`, no
+model): a flat **~0.6 ms per call** added over the in-process toolbox (added p50
+0.582–0.632 ms pooled, n=1,000 per repeat × 4 repeats, run-to-run spread 0.050
+ms), plus **~0.45 s once** for spawn and handshake. Flat, not proportional: the
+underlying tools differ in cost by ~125× and the added figure does not move, so
+as a multiplier it is ~17.8× on the cheapest tool and ~1.17× on the dearest.
+The tool catalogue is **40 tokens cheaper** over MCP than the provider envelope,
+not more expensive. What that does **not** establish — network transports,
+concurrent clients, real model turns, the Noesis adapter — is §8.6.
 
 ## House rules for every number in this repo
 
