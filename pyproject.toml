@@ -16,6 +16,12 @@ noesis = [
     "pymupdf>=1.24",
     "tiktoken>=0.7",
 ]
+# The MCP server (mcp_server/) and its integration tests. Optional for the same
+# reason `noesis` is: a fresh clone runs the whole harness, the demo and the
+# benchmark without it. `pip install -e ".[mcp]"` adds the protocol surface.
+mcp = [
+    "mcp>=2.0",
+]
 dev = [
     "pytest>=8.0",
     "pytest-timeout>=2.3",
@@ -33,7 +39,7 @@ requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
-include = ["harness*", "adapters*", "eval*"]
+include = ["harness*", "adapters*", "eval*", "mcp_server*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -41,4 +47,5 @@ timeout = 120
 markers = [
     "noesis: requires NOESIS_PATH to point at a Noesis checkout",
     "live: spends real money on a model provider",
+    "mcp: drives a real MCP server subprocess over stdio; needs the `mcp` extra",
 ]

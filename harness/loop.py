@@ -195,6 +195,14 @@ def _json_default(obj: Any) -> Any:
     raise TypeError(f"{type(obj).__name__} is not JSON-renderable")
 
 
+#: What a successful call carrying no information is rendered as. Module-level
+#: rather than inline at its one former call site because a second transport
+#: (``mcp_server``) now surfaces tool results too, and two hand-copied phrasings
+#: of "nothing came back" would be two different observations for the model to
+#: learn from -- the exact thing the empty-result channel exists to prevent.
+NO_RESULTS_TEMPLATE = "{name} returned no results for these arguments."
+
+
 def _is_empty(result: Any) -> bool:
     """No-result, distinct from failure. ``0`` and ``False`` are results."""
     if result is None:
@@ -479,7 +487,7 @@ def _execute(
     if empty:
         # An empty result is a success carrying no information. Saying so beats
         # showing the model an empty list and hoping it infers the same thing.
-        rendered = f"{call.name} returned no results for these arguments."
+        rendered = NO_RESULTS_TEMPLATE.format(name=call.name)
     return ToolCallRecord(
         name=call.name,
         arguments=call.arguments,
@@ -523,6 +531,7 @@ def _detect_repetition(
 
 
 __all__ = [
+    "NO_RESULTS_TEMPLATE",
     "ContextPort",
     "LoopConfig",
     "PassthroughContext",
