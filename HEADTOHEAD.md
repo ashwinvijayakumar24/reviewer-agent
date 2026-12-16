@@ -1,6 +1,6 @@
 # The agent against the Noesis DAG
 
-`AGENT_HARNESS_PLAN.md` sets this project one acceptance test:
+The original build plan (not in this repo) set the project one acceptance test:
 
 > **"If it can't be scored against the Noesis DAG on the same labels, it's a toy. Kill it."**
 

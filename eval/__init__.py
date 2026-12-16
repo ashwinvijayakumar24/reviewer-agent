@@ -1,6 +1,6 @@
 """Measurement, kept honest by construction rather than by discipline.
 
-The house rules in the README are not comments in this package; they are API
+The house rules in docs/METHODOLOGY.md are not comments in this package; they are API
 constraints. ``Metric`` cannot be built without its ``n``. ``ResultSink`` only
 appends. ``Board.trend`` refuses to span two config hashes. ``to_markdown``
 carries no timestamp, so a rerun that measured nothing new produces an empty

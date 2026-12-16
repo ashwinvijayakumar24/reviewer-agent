@@ -3,7 +3,7 @@
 The quality score answers "was the review good". These answer "was the agent
 worth being an agent" -- did tool choice help, how many steps did it cost, how
 much of that was waste, and did the loop's safety machinery ever actually fire.
-The README's rule that *a capability not observed firing in the logs is not a
+The docs/METHODOLOGY.md rule that *a capability not observed firing in the logs is not a
 capability* is why the bind rates exist and why a rate of zero is published.
 
 The trace seam

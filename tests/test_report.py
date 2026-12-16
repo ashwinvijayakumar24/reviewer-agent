@@ -1,6 +1,6 @@
 """The house rules, asserted rather than trusted.
 
-Each test here maps to one bullet in the README's "House rules for every number
+Each test here maps to one bullet in docs/METHODOLOGY.md, "House rules for every number
 in this repo". If one of these fails, a rule has become a comment.
 """
 
