@@ -1894,14 +1894,11 @@ def _read_api_key(explicit: str | None) -> str:
     key = os.environ.get("OPENAI_API_KEY")
     if key:
         return key
-    env_path = Path(
-        os.environ.get(
-            "NOESIS_ENV",
-            "/Applications/Ashwin/Programming/personal projects/startup/noesis"
-            "/services/backend/.env",
-        )
-    )
-    if env_path.exists():
+    env_file = os.environ.get("NOESIS_ENV")
+    if not env_file and os.environ.get("NOESIS_PATH"):
+        env_file = str(Path(os.environ["NOESIS_PATH"]) / "services" / "backend" / ".env")
+    env_path = Path(env_file) if env_file else None
+    if env_path is not None and env_path.exists():
         for line in env_path.read_text(encoding="utf-8", errors="replace").splitlines():
             if line.startswith("OPENAI_API_KEY="):
                 return line.split("=", 1)[1].strip().strip("'\"")
