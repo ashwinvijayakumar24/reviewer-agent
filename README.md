@@ -10,7 +10,7 @@ approval gate are written here from scratch, without an agent framework.
 
 I built it to answer one question: does an agent beat a fixed pipeline at this
 job? The pipeline is [Noesis](https://github.com/ashwinvijayakumar24/noesis), my
-paused startup, which reviews manuscripts with an 18-step LangGraph workflow whose
+startup, now stopped, which reviewed manuscripts with an 18-step LangGraph workflow whose
 order is set in advance. Both were scored on the same three papers, against the
 same 212 points raised by the papers' real reviewers.
 
@@ -122,29 +122,6 @@ no network. The other connects to a Noesis checkout.
 | [`mcp_server`](mcp_server) | The five read-only tools served over the Model Context Protocol |
 | [`eval`](eval) | Benchmark runners, injection tests, and raw results in `eval/results` |
 | [`fixtures`](fixtures) | Three manuscripts, 212 review points, 24 reference papers as text |
-
-## Try it
-
-None of this needs an API key or a Noesis checkout.
-
-```bash
-git clone https://github.com/ashwinvijayakumar24/reviewer-agent.git
-cd reviewer-agent
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev,mcp]"
-
-pytest                                                       # about 1 minute
-python -m eval.run_benchmarks --dry-run --results-dir /tmp/reviewer-dry
-python -m mcp_server --adapter fixture                       # MCP server on stdio
-```
-
-The dry run sends a scripted model through the benchmark and orchestrator in about a
-second; its findings are placeholders. Dropping `--dry-run` calls `gpt-5.2` and costs real money. It needs
-`OPENAI_API_KEY`, and `--max-usd` caps the spend. The comparison with Noesis also
-needs that project's local services
-([instructions](HEADTOHEAD.md#8-reproducing-this)).
-
-The suite has 656 tests. 626 pass, and 30 are skipped without a Noesis checkout.
 
 ## Limits
 
